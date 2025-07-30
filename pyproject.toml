@@ -1,0 +1,14 @@
+[project]
+name = "yolo"
+version = "0.1.0"
+description = "Auto trade YOLO strategy"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "ccxt>=4.4.96",
+    "google-api-python-client>=2.172.0",
+    "hyperliquid-python-sdk>=0.15.0",
+    "pandas>=2.3.1",
+    "polars>=1.31.0",
+    "python-dotenv>=1.1.1",
+]
