@@ -1,4 +1,3 @@
-import sys
 import time
 import datetime
 import logging
@@ -35,7 +34,9 @@ POSITION_ROW ="I"
 logger = logging.getLogger("yolo")
 
 class Yolo:
-    def __init__(self):
+    def __init__(self, ensure_update=True):
+
+        logger.info("starting")
 
         config = dotenv_values(".env")
         self.ss_id = config["SPREADSHEET_ID"]
@@ -62,8 +63,11 @@ class Yolo:
 
         self.trades = self.get_yth_data()
 
-        self.sub_ids = self.start_subscriptions()
+        self.start_subscriptions()
 
+        if ensure_update:
+            self.update_yth_balances()
+            self.wait_for_ss_ready()
 
     def __del__(self):
         # self.end_subscriptions()
@@ -72,26 +76,22 @@ class Yolo:
 
     def start_subscriptions(self):
         # subscribe to ws updates
-        sub_store = dict()
-        sub_store["allMids"] = self.hl_info.subscribe(
-            {"type": "allMids"}, self.handle_mids
-        )
-        sub_store["userFills"] = self.hl_info.subscribe(
+        self.hl_info.subscribe({"type": "allMids"}, self.handle_mids)
+        self.hl_info.subscribe(
             {"type": "userFills", "user": self.hl_address}, self.handle_fills
         )
-
-        sub_store["orderUpdates"] = self.hl_info.subscribe(
+        self.hl_info.subscribe(
             {"type": "orderUpdates", "user": self.hl_address}, self.handle_user_updates
         )
 
         while not self.mids_ready:
             logger.info("Waiting for mid prices...")
             time.sleep(1)
-        return sub_store
 
     def end_subscriptions(self):
         logger.info("Disconnecting HL")
         self.hl_info.disconnect_websocket()
+        logger.info("end")
 
     def handle_mids(self, msg: AllMidsMsg):
         mids = msg["data"]["mids"]
@@ -101,6 +101,7 @@ class Yolo:
             "coin": mids.keys(),
             "raw_mid": mids.values()
         }, schema_overrides={"raw_mid": pl.Float64}, strict=False)
+        #logger.info("Updating mid prices")
         self.trades = self.trades.update(mids_df, on="coin", how="left")
         self.mids_ready = True
 
@@ -115,17 +116,59 @@ class Yolo:
             logger.info(f"Fills: {fills}")
             for fill in fills:
                 coin = fill["coin"]
-                order_details = self.hl_info.query_order_by_oid(self.hl_address, fill["oid"])
-                self.update_trade_value(coin, "filled", fill["sz"])
-                status = order_details["order"]["status"]
-                self.update_trade_value(coin, "status", status)
-                if status == "filled":
-                    self.update_yth_position_for_coin(coin)
+                self.update_trade_value(coin, "filled", self.get_trade_value(coin, "filled") + float(fill["sz"]))
+                self.update_trade_value(coin, "status", self.get_fill_status(self.get_trade_values(coin)))
+                self.update_yth_position_for_coin(coin)
+            logger.info(f"YOLO trades:\n{self.trades}")
 
     def handle_user_updates(self, msg: UserEventsMsg):
         updates = msg["data"]
-        print(updates)
+        # cancel
+        # handle_user_updates: [{'order': {'coin': 'BTC', 'side': 'B', 'limitPx': '100600.0', 'sz': '0.0002', 'oid': 124112156251, 'timestamp': 1753954443300, 'origSz': '0.0002'}, 'status': 'canceled', 'statusTimestamp': 1753954466466}]
+        # adjust price
+        # handle_user_updates: [
+        #   {'order': {'coin': 'BTC', 'side': 'B', 'limitPx': '117396.0', 'sz': '0.0002', 'oid': 124114042339, 'timestamp': 1753954763161, 'origSz': '0.0002'}, 'status': 'open', 'statusTimestamp':     1753954763161},
+        #   {'order': {'coin': 'BTC', 'side': 'B', 'limitPx': '117000.0', 'sz': '0.0002', 'oid': 124113694736, 'timestamp': 1753954705323, 'origSz': '0.0002'}, 'status': 'canceled', 'statusTimestamp': 1753954763161}
+        # ]
+        # new good order
+        # [{'order': {'coin': 'ADA', 'side': 'B', 'limitPx': '0.6', 'sz': '55.0', 'oid': 127485040468, 'timestamp': 1754414109673, 'origSz': '55.0'}, 'status': 'open', 'statusTimestamp': 1754414109673}]
+        # new bad order
+        #
+        # 2025-08-07 12:28:37 INFO yolo handle_user_updates: [
+        # {'order': {'coin': 'TRX', 'side': 'B', 'limitPx': '0.23667', 'sz': '324.0', 'oid': 128501220311, 'timestamp': 1754566116949, 'origSz': '324.0'}, 'status': 'open', 'statusTimestamp': 1754566116949},
+        # {'order': {'coin': 'TRX', 'side': 'B', 'limitPx': '0.2367', 'sz': '324.0', 'oid': 128501119465, 'timestamp': 1754566101305, 'origSz': '324.0'}, 'status': 'canceled', 'statusTimestamp': 1754566116949}]
+        logger.info(f"handle_user_updates: {updates}")
+        sorted_updates = sorted(updates, key=lambda d: d['order']['timestamp'])
+        for update in sorted_updates:
+            coin = update["order"]["coin"]
+            status = update["status"]
+            if status == "canceled":
+                self.update_trade_value(coin, "status", "unsent")
+                self.update_trade_value(coin, "oid", None)
+                self.update_trade_value(coin, "error_count", 0)
+            elif status in ["error", "badAloPxRejected"]:
+                self.update_trade_value(coin, "status", "error")
+                self.update_trade_value(coin, "oid", None)
+                self.increment_trade_value(coin, "error_count")
+            else:
+                self.update_trade_value(coin, "status", update["status"])
+                self.update_trade_value(coin, "oid", update["order"]["oid"])
+        logger.info(f"YOLO trades:\n{self.trades}")
 
+    @staticmethod
+    def get_fill_status(current):
+        rounded_size = current["rounded_size"]
+        existing_fill = current["filled"]
+        if existing_fill > 0.0:
+            if existing_fill == rounded_size:
+                fill_status = "filled"
+            else:
+                fill_status = "partial"
+        else:
+            fill_status = current["status"]
+        logger.info(f"Setting fill status: {rounded_size=}, {existing_fill=}, {fill_status=}")
+
+        return fill_status
 
     def get_hl_data(self):
         hl_data = dict()
@@ -209,6 +252,8 @@ class Yolo:
                 status="unsent",
                 filled=0.0,
                 oid=None,
+                datetime=datetime.datetime.now(),
+                error_count=0,
             )
             rows.append(instrument)
         spreadsheet_data = pl.DataFrame(rows)
@@ -216,14 +261,20 @@ class Yolo:
         return spreadsheet_data
 
     def text_side(self, val):
-        return "B" if float(val) >= 0 else "A"
+        float_val = round(float(val), 4)
+        if float_val == 0.0:
+            return ""
+        elif float_val > 0.0:
+            return "B"
+        else:
+            return "A"
 
     def trigger_yth_refresh(self):
         logger.info(f"Triggering YTH refresh")
         self.update_sheet_values("R1", [['FALSE']])
-        time.sleep(1)
+        time.sleep(5)
         self.update_sheet_values("R1", [['TRUE']])
-        time.sleep(10)
+        time.sleep(30)
 
     def update_yth_balances(self):
         logger.info(f"Updating YTH balances")
@@ -235,11 +286,10 @@ class Yolo:
     def is_buy(self, side):
         return side == "B"
 
-    def create_order_for_coin(self, coin):
-        logger.info(f"Beginning limit order creation for {coin}")
+    def create_order_for_coin(self, coin, test_mode=False):
 
         order_data = self.trades.filter(coin=coin).to_dicts()[0]
-        logger.info(f"Processing {coin}, with data {order_data}")
+        logger.info(f"Beginning limit order creation for {coin}, with data {order_data}")
 
         # skip trades less than $10
         trade_val = abs(float(order_data["value"]))
@@ -253,205 +303,95 @@ class Yolo:
         size = order_data["rounded_size"]
 
         # get limit price
-        raw_px = order_data["raw_mid"]
-        limit_price = round(
-            float(f"{raw_px:.5g}"),
-            MAX_DECIMALS - self.size_map[coin]
+        limit_price = self.get_limit_price_for_coin(coin, test_mode=test_mode)
+
+        logger.info(f"Creating order to {'buy' if is_buy else 'sell'} {size} of {coin} at {limit_price}")
+        order_result = self.hl_exchange.order(
+            coin, is_buy, size, limit_price, {"limit": {"tif": "Alo"}}, # Gtc
         )
+        self.update_trade_value(coin, "status", "sent")
 
-        oid = self.get_trade_value(coin, "oid")
-        while oid is None:
-            logger.info(f"Creating order to {'buy' if is_buy else 'sell'} {size} of {coin} at {limit_price}")
-            order_result = self.hl_exchange.order(
-                coin, is_buy, size, limit_price, {"limit": {"tif": "Alo"}}, # Gtc
-            )
-            self.update_trade_value(coin, "status", "sent")
+        logger.info(f"Order result: {order_result}")
 
-            logger.info(f"Order result: {order_result}")
+        logger.info(f"YOLO trades:\n{self.trades}")
 
-            # Query the order status by oid
-            if order_result["status"] == "ok":
-                status = order_result["response"]["data"]["statuses"][0]
-                logger.info(f"status: {status}")
-                if "resting" in status:
-                    oid = status["resting"]["oid"]
-                    order_status = self.hl_info.query_order_by_oid(self.hl_address, oid)
-                    #order_map[coin] = oid
-                    self.update_trade_value(coin, "oid", oid)
-                    self.update_trade_value(coin, "status", "resting")
-                    logger.info("Order status by oid:", order_status)
-                if "error" in status:
-                    self.update_trade_value(coin, "status", "error")
-                    logger.warning(f"Error: {status['error']}")
-                    # if status[
-                    #     'error'] == "Cannot modify canceled or filled order":
-                    #     needs_order = False
-
-                    logger.info(f"Waiting for retry...")
-                    time.sleep(1)
+    def get_trade_values(self, coin):
+        return self.trades.filter(pl.col.coin == coin).to_dicts()[0]
 
     def get_trade_value(self, coin, column):
-        return self.trades.filter(pl.col.coin == coin).to_dicts()[0][column]
+        return self.get_trade_values(coin)[column]
 
     def update_trade_value(self, coin, column, value):
+        logger.info(f"Updating record for {coin} with '{column}'={value}")
         self.trades = self.trades.with_columns(
             pl.when(pl.col.coin == coin)
             .then(pl.lit(value))
             .otherwise(pl.col(column))
             .alias(column)
         )
-        logger.info(f"YOLO trades:\n{self.trades}")
+        self.trades = self.trades.with_columns(
+            pl.when(pl.col.coin == coin)
+            .then(datetime.datetime.now())
+            .otherwise(pl.col("datetime"))
+            .alias("datetime")
+        )
 
-    def create_orders(self, order_map=None, single_coin=None):
+    def increment_trade_value(self, coin, column, value=1):
+        updated = self.get_trade_value(coin, column) + value
+        self.update_trade_value(coin, column, updated)
 
-        logger.info(f"Beginning limit order creation")
+    def manage_order_for_coin(self, coin, test_mode=False):
 
-        if order_map is None:
-            order_map = dict()
+        # our record of state
+        order_data = self.trades.filter(coin=coin).to_dicts()[0]
 
-        orders = set()
+        logger.info(f"Modifying order for {coin}, with data {order_data}")
 
-        if single_coin is None:
-            order_len = len(ROW_MAP.keys())
-        else:
-            order_len = 1
+        # return if this order has filled
+        status = order_data["status"]
+        if status == "filled":
+            logger.info(f"Order for {coin} is already filled")
+            return
 
-        while len(orders) < order_len:
-            for coin in ROW_MAP.keys():
-                if coin in orders:
-                    continue
+        # return if this order is cancelled
+        if status == "canceled":
+            logger.info(f"Order for {coin} is canceled")
+            return
 
-                if single_coin is not None:
-                    if single_coin != coin:
-                        logger.info(f"Single coin mode, skipping {coin}...")
-                        continue
+        oid = order_data['oid']
+        if oid is None:
+            logger.info(f"Order for {coin} has no ID, cannot do anything")
+            return
 
-                logger.info(f"Processing {coin}")
-                instr_data = self.trades[coin]
+        side = order_data['side']
 
-                # skip trades less than $10
-                trade_val = abs(float(instr_data["trade_val"]))
-                if trade_val < 10.0:
-                    logger.info(
-                        f"Trade value for {coin} is USD {trade_val} (min 10.0), so skipping trade")
-                    orders.add(coin)
-                    continue
+        # adjust size for fills
+        size = order_data["rounded_size"] - order_data["filled"]
 
-                is_buy = instr_data["trade"] > 0
-                size = round(abs(instr_data["trade"]), self.size_map[coin])
-                logger.info(f"Rounding {coin} trade to {size}")
+        limit_price = self.get_limit_price_for_coin(coin, test_mode=test_mode)
 
-                # get mid price
-                mids = self.hl_info.all_mids()
-                raw_px = float(mids[coin])
-                limit_price = round(float(f"{raw_px:.5g}"),
-                    MAX_DECIMALS - self.size_map[coin]
-                )
-                dir = "buy" if is_buy else "sell"
-
-                logger.info(f"Creating order to {dir} {size} of {coin} at {limit_price}")
-                order_result = self.hl_exchange.order(
-                    coin, is_buy, size, limit_price, {"limit": {"tif": "Alo"}},
-                )
-                logger.info(f"Order result: {order_result}")
-
-                # Query the order status by oid
-                if order_result["status"] == "ok":
-                    status = order_result["response"]["data"]["statuses"][0]
-                    logger.info(f"status: {status}")
-                    if "resting" in status:
-                        oid = status["resting"]["oid"]
-                        order_status = self.hl_info.query_order_by_oid(self.hl_address, oid)
-                        orders.add(coin)
-                        # cloid_int = cloid_int + 1
-                        order_map[coin] = oid
-                        logger.info("Order status by oid:", order_status)
-
-        logger.info("Creation of limit orders complete")
-        logger.info(f"ID map:\n{order_map}")
-
-    def get_order_map(self):
-        order_map = dict()
-        for order in self.hl_info.open_orders(self.hl_address):
-            order_map[order['coin']] = order['oid']
-        return order_map
-
-    def trade_done(self, coin):
-        pass
+        logger.info(f"Modify order: {coin} {side} {size} @ {limit_price}, oid = {oid}")
+        self.hl_exchange.modify_order(
+            oid, coin, self.is_buy(side), size, limit_price, {"limit": {"tif": "Alo"}}
+        )
+        # our internal model will be updated by ws listeners
 
 
-    def modify_orders(self):
+    def auto_manage_order(self, coin, test_mode=False):
+        while self.get_trade_value(coin, "status") not in ["filled", "small"]:
 
-        logger.info("Modifying unfilled orders")
+            if self.get_trade_value(coin, "oid") is None:
+                self.create_order_for_coin(coin, test_mode=test_mode)
 
-        order_map = self.get_order_map()
+            #if self.get_trade_value(coin, "status") in ["open", "resting", "error", "badAloPxRejected", "partial"]:
+            else:
+                self.manage_order_for_coin(coin, test_mode=test_mode)
 
-        # loop over open orders, updating limit price
-        while len(order_map) > 0:
-            for coin, oid in order_map.items():
-                order_details = self.hl_info.query_order_by_oid(self.hl_address, oid)
-                logger.info("Order status by oid:", order_details)
-                try:
-                    order = order_details['order']['order']
-                except:
-                    logger.info(f"Order {oid} not found")
-                    continue
+            logger.info(f"Waiting for updates. Current status:\n{self.trades}")
+            time.sleep(15)
 
-                # jump out of the loop if this order has filled
-                status = order_details["order"]["status"]
-                if status == "filled":
-                    logger.info(f"Order {oid} filled")
-                    del order_map[coin]
-                    continue
 
-                coin = order['coin']
-                size = float(order['sz'])
-                oid = order['oid']
-                side = order['side']
-                limit = order['limitPx']
-
-                logger.info(f"Open order: {coin} {side} {size} @ {limit}, oid = {oid}")
-
-                mids = self.hl_info.all_mids()
-                raw_px = float(mids[coin])
-                # get a fake adjustment factor for testing
-                # adjustment_factor = 10
-                # if side == "B":
-                #     raw_px = raw_px - adjustment_factor
-                # else:
-                #     raw_px = raw_px + adjustment_factor
-                new_limit = round(float(f"{raw_px:.5g}"), MAX_DECIMALS - self.size_map[coin])
-
-                needs_order = True
-                while needs_order:
-                    logger.info(f"Modifying order {oid}: with new limit {new_limit}")
-                    modify_result = self.hl_exchange.modify_order(
-                        oid, coin, self.is_buy(side), size, new_limit, {"limit": {"tif": "Alo"}}
-                    )
-                    if modify_result["status"] == "ok":
-                        status = modify_result["response"]["data"]["statuses"][0]
-                        logger.info(f"Modified order status: {status}")
-                        if "resting" in status:
-                            oid = status["resting"]["oid"]
-                            order_map[coin] = oid
-                            modify_status = self.hl_info.query_order_by_oid(self.hl_address, oid)
-                            needs_order = False
-                            logger.info(f"Order: {oid=}, {modify_status=}")
-                        if "error" in status:
-                            logger.warning(f"Error: {status['error']}")
-                            if status[
-                                'error'] == "Cannot modify canceled or filled order":
-                                needs_order = False
-                                del order_map[coin]
-                            logger.info(f"Waiting for retry...")
-                            time.sleep(3)
-
-                time.sleep(3)
-
-            time.sleep(3)
-            order_map = self.get_order_map()
-
-    def do_manual_order(self, coin="BTC", raw_size=0.0, side="B"):
+    def do_manual_order(self, coin="BTC", raw_size=0.0, side="B", raw_px=None):
 
         # get mid price
         mids = self.hl_info.all_mids()
@@ -459,9 +399,12 @@ class Yolo:
         # super low fake for testing
         # raw_px = float(mids[coin]) / 2
         buy = self.is_buy(side)
-        raw_px = float(mids[coin])
         size = round(abs(raw_size), self.size_map[coin])
+
+        if raw_px is None:
+            raw_px = float(mids[coin])
         limit_price = round(float(f"{raw_px:.5g}"), MAX_DECIMALS - self.size_map[coin])
+        #limit_price = float(raw_px)
 
         logger.info(f"Creating order to {'buy' if buy else 'sell'} {size} of {coin} at {limit_price}")
         order_result = self.hl_exchange.order(
@@ -480,62 +423,67 @@ class Yolo:
             if "error" in status:
                 logger.warning(f"Status: {status['error']}")
 
+    def get_limit_price_for_coin(self, coin, test_mode=False):
 
-def main(order_map=None, single_coin=None):
+        # our record of state
+        order_data = self.trades.filter(coin=coin).to_dicts()[0]
 
+        side = order_data['side']
+        raw_px = order_data["raw_mid"]
+
+        if test_mode:
+            adjustment = 0.7 if side == "B" else 1.3
+        else:
+            adjustment = 1.0
+
+        limit_price = round(
+            float(f"{raw_px * adjustment:.5g}"),
+            MAX_DECIMALS - self.size_map[coin]
+        )
+
+        return limit_price
+
+    def wait_for_ss_ready(self):
+        logger.info("Checking YOLO weights update timestamp")
+        while self.waiting_for_api():
+            logger.info("Waiting for YOLO Helper spreadsheet to be updated...")
+            self.trigger_yth_refresh()
+
+    def waiting_for_api(self):
+        last_refresh = self.get_api_last_refresh()
+        now = datetime.datetime.now()
+        return last_refresh.date() != now.date()
+
+    def get_api_last_refresh(self):
+        rwapi = self.sheets.values().get(
+            spreadsheetId=self.ss_id,
+            range="Trades!R2:R5"
+        ).execute()
+        rwapi_values = rwapi.get('values', [])
+        last_refresh = datetime.datetime.strptime(rwapi_values[0][0], "%Y-%m-%d")
+        return last_refresh
+
+def manual_order(coin="BTC", size=0.0001, side="B", raw_px=None):
     yolo = Yolo()
-
-    # order storage
-    if order_map is None:
-        order_map = dict()
-
-    # ensure new weights for today have been issued
-    yolo.wait_for_weights_generation()
-
-    # updating YTH spreadsheet balances
-    yolo.update_yth_balances()
-
-    # create orders
-    if single_coin is not None:
-        yolo.create_orders(order_map, single_coin=single_coin)
-    else:
-        yolo.create_orders(order_map)
-
-    # wait for fills
-    for min in range(5, 0, -1):
-        logger.info(f"Waiting for fills... {min}")
+    yolo.do_manual_order(coin=coin, raw_size=size, side=side, raw_px=raw_px)
+    while yolo.get_trade_value(coin, "status") not in ["filled", "small"]:
+        logger.info(f"Waiting for updates... ")
         time.sleep(10)
-
-    # modify unfilled orders
-    yolo.modify_orders()
-
-    # wait a bit
-    for min in range(3, 0, -1):
-        logger.info(f"Waiting... {min}")
-        time.sleep(5)
-
-    # update sheet with new positions
-    yolo.update_yth_positions()
-
-    # check YES columns?
-
-    # write daily balance record somewhere
-
-    # record statistics
-    logger.info("Done")
-
-def manual_order(coin="BTC", size=0.0001, side="B"):
-    yolo = Yolo()
-    yolo.do_manual_order(coin=coin, raw_size=size, side=side)
-    return
+        yolo.manage_order_for_coin(coin, test_mode=True)
+    yolo.end_subscriptions()
 
 def single_order(coin):
     yolo = Yolo()
     yolo.create_order_for_coin(coin)
-    #yolo.create_order_for_coin(coin, is_buy=False, size=133, multiplier=0.5, trade_val=104.0)
-    while yolo.get_trade_value(coin, "status") not in ["filled", "small"]:
+    while yolo.get_trade_value(coin, "status") not in ["filled", "small", "canceled"]:
         logger.info(f"Waiting for updates... ")
-        time.sleep(3)
+        time.sleep(10)
+        yolo.manage_order_for_coin(coin)
+    yolo.end_subscriptions()
+
+def manage_single_order(coin, test_mode=False):
+    yolo = Yolo()
+    yolo.auto_manage_order(coin, test_mode=test_mode)
     yolo.end_subscriptions()
 
 
@@ -545,7 +493,7 @@ def update_sheet_positions():
     yolo.end_subscriptions()
 
 def update_sheet_position_for_coin(coin):
-    yolo = Yolo()
+    yolo = Yolo(ensure_update=False)
     yolo.update_yth_position_for_coin(coin)
     yolo.end_subscriptions()
 
@@ -561,59 +509,28 @@ def do_yolo():
         #logger.info(f"YOLO trades:\n{yolo.trades}")
     yolo.end_subscriptions()
 
-def print_full(x):
-    """
-    Prints out a pd dataframe with no truncation, then sets display options back to
-    their defaults
-    :param x:
-    :type x:
-    """
-    # pd.set_option("display.max_rows", None)
-    # pd.set_option("display.max_columns", None)
-    # pd.set_option("display.width", 2000)
-    # # pd.set_option('display.float_format', '{:20,.2f}'.format)
-    # pd.set_option("display.max_colwidth", None)
-    # print(x)
-    # pd.reset_option("display.max_rows")
-    # pd.reset_option("display.max_columns")
-    # pd.reset_option("display.width")
-    # pd.reset_option("display.float_format")
-    # pd.reset_option("display.max_colwidth")
-    pass
-
-
-def do_orders():
-
-    yolo = Yolo()
-
-    # ensure new weights for today have been issued
-    yolo.wait_for_weights_generation()
-
-    # updating YTH spreadsheet balances
-    yolo.update_yth_balances()
-
-    # create orders
-    yolo.create_orders(order_map=dict())
 
 if __name__ == "__main__":
     logging.basicConfig(
         level=logging.INFO,
         format='%(asctime)s %(levelname)s %(name)s %(message)s',
         datefmt='%Y-%m-%d %H:%M:%S',
-        stream=sys.stdout,
+        #stream=sys.stdout,
+        filename='yolo.log',
     )
+    #logging.basicConfig(filename='myapp.log', level=logging.INFO)
 
     pl.Config(fmt_str_lengths=1000, tbl_width_chars=1000, tbl_cols=100)
 
-    #create_weights_df()
+
     #get_hl_balances()
     #get_hl_prices()
-    #test_sub()
     #manual_order(coin="BTC", size=0.0019, side="B")
+    #manual_order(coin="ADA", size=55.0, side="B", raw_px=0.61234567)
     #update_sheet_positions()
-    update_sheet_position_for_coin("ADA")
+    #update_sheet_position_for_coin("TRX")
     #do_yolo()
-    #main()
     #main(single_coin="DOGE")
-    #do_orders()
     #single_order("BTC")
+    manage_single_order("BTC")
+    #manage_single_order("TRX", test_mode=True)
