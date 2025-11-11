@@ -41,7 +41,7 @@ class Order:
     limit_price: float = 0.0
     tif: str = "Alo"
     oid: str | None = None
-    time: datetime | None = None
+    time: datetime = None
 
 class Yolo:
     def __init__(self, ensure_update=True):
@@ -244,21 +244,22 @@ class Yolo:
                     if "resting" in status:
                         oid = status["resting"]["oid"]
                         order_status = self.hl_info.query_order_by_oid(self.hl_address, oid)
+                        logger.info(f"Order status: {order_status}")
                         orders.add(coin)
                         order_map[coin] = oid
-                        order.time = datetime.datetime.now(datetime.timezone.utc)
+                        order.time = datetime.datetime.fromtimestamp(order_status["order"]["statusTimestamp"] / 1000)
                         order.oid = oid
                         self.orders.append(order)
-                        logger.info("Resting order status by oid:", order_status)
+                        logger.info(f"Resting order status by oid: {order_status}")
                     if "filled" in status:
                         oid = status["filled"]["oid"]
                         order_status = self.hl_info.query_order_by_oid(self.hl_address, oid)
                         orders.add(coin)
                         order_map[coin] = oid
-                        order.time = datetime.datetime.now(datetime.timezone.utc)
+                        order.time = datetime.datetime.fromtimestamp(order_status["order"]["statusTimestamp"] / 1000)
                         order.oid = oid
                         self.orders.append(order)
-                        logger.info("Filled order status by oid:", order_status)
+                        logger.info(f"Filled order status by oid: {order_status}")
                     if "error" in status:
                         if coin in error_map:
                             error_map[coin] = error_map[coin] + 1
@@ -402,6 +403,7 @@ class Yolo:
             "closedPnl",
             "crossed",
             "fee",
+            "oid",
         ]
         fills_df = pd.DataFrame(fills, columns=cols)
         fills_df = fills_df.astype(
@@ -415,12 +417,13 @@ class Yolo:
                 "closedPnl": "float32",
                 "crossed": "bool",
                 "fee": "float32",
+                "oid": "int",
 
             }
         )
         fills_df['time'] = pd.to_datetime(fills_df['time'], unit='ms')
         fills_df = fills_df.round({"closedPnl": 2})
-        fills_df = fills_df.rename(columns={"px": "price", "sz": "size", "closedPnl": "pnl"})
+        fills_df = fills_df.rename(columns={"px": "fill_price", "sz": "size", "closedPnl": "pnl"})
         fills_df = fills_df.sort_values("time")
 
         return fills_df
@@ -434,9 +437,12 @@ class Yolo:
         3   BTC   0.0034    B  110850.00000  Alo  None
         """
         df = pd.DataFrame([asdict(x) for x in orders])
+        df['time'] = pd.to_datetime(df['time'], unit='ms')
         return df
 
-    def report(self):
+    def report(self, write_csv=True):
+        datestamp = datetime.datetime.now().strftime("%Y-%m-%d")
+
         initial_state_df = pd.DataFrame.from_dict(self.initial_state, orient='index')
         print("Initial state")
         print_full(initial_state_df)
@@ -449,6 +455,10 @@ class Yolo:
         print("Fills")
         print_full(fills_df)
 
+        if write_csv:
+            initial_state_df.to_csv(f"data/yolo_initial_state_{datestamp}.csv")
+            orders_df.to_csv(f"data/yolo_orders_{datestamp}.csv")
+            fills_df.to_csv(f"data/yolo_fills_{datestamp}.csv")
 
 
 def print_full(x):
@@ -479,13 +489,27 @@ def update_sheet_position_for_coin(coin):
 def pre_report():
     yolo = Yolo(ensure_update=False)
     df = pd.DataFrame.from_dict(yolo.get_yth_data(), orient='index')
+    #df["side"] = df.where(df['trade'] < 0.0, 'B', 'A')
+    df['side'] = df['trade'].map(direction_category)
+    df['trade'] = abs(df['trade'])
+    df['trade_val'] = abs(df['trade_val'])
     print_full(df)
     yolo.shutdown()
+
+def direction_category(value):
+    if value < 0.0:
+        return "B"
+    elif value > 0.0:
+        return "A"
+    else:
+        return ""
+
 
 def do_yolo():
     yolo = Yolo(ensure_update=True)
     yolo.do_yolo_orders()
-    #yolo.do_yolo_orders(skip=["ADA"])
+    #yolo.do_yolo_orders(skip=["DOGE"])
+    #yolo.do_yolo_orders(skip=["ADA","AVAX", "BNB", "BTC", "DOGE", "ETH", "LINK", "SOL", "TRX", "XRP"])
     yolo.shutdown()
 
 
@@ -508,19 +532,36 @@ def test_build_df_from_orders():
     print_full(df)
 
 
+def test_combine():
+    #yolo = Yolo(ensure_update=False)
+    orders_df = pd.read_csv("data/yolo_orders_2025-11-11.csv")
+    fills_df = pd.read_csv("data/yolo_fills_2025-11-11.csv")
+
+    #df = pd.concat([orders_df, fills_df])
+    df = orders_df.merge(fills_df, on=["oid", "coin", "side"], how='outer')
+
+    print_full(orders_df)
+    print("")
+    print_full(fills_df)
+    print("")
+    print_full(df)
+
 
 if __name__ == "__main__":
+    now = datetime.datetime.now()
     logging.basicConfig(
         level=logging.INFO,
         format='%(asctime)s %(levelname)s %(name)s %(message)s',
         datefmt='%Y-%m-%d %H:%M:%S',
         stream=sys.stdout,
+        #filename=f"yolo_{now.strftime('%Y-%m-%d')}.log"
     )
     #manual_order(coin="BTC", size=0.0019, side="B")
     #manual_order(coin="ADA", size=55.0, side="B", tif="Gtc")
     #update_sheet_positions()
     #update_sheet_position_for_coin("SOL")
-    do_yolo()
+    # do_yolo()
     #recent_fills()
     #test_build_df_from_orders()
     #pre_report()
+    test_combine()
