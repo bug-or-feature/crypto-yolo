@@ -1,3 +1,7 @@
+[build-system]
+requires = ["flit_core<4"]
+build-backend = "flit_core.buildapi"
+
 [project]
 name = "yolo"
 version = "0.1.0"
@@ -12,3 +16,8 @@ dependencies = [
     "polars>=1.31.0",
     "python-dotenv>=1.1.1",
 ]
+
+[project.scripts]
+yolo-run = "yolo.yolo:do_yolo"
+yolo-pos = "yolo.yolo:update_sheet_positions"
+yolo-test = "yolo.yolo:test_combine"
