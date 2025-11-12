@@ -4,15 +4,27 @@ import datetime
 import logging
 
 import pandas as pd
+import numpy as np
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
 from hyperliquid.utils import constants
-from hl_utils import setup_hl
+from yolo.hl_utils import setup_hl
 
 from dotenv import dotenv_values
 from dataclasses import dataclass, asdict
+
+now = datetime.datetime.now()
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s %(levelname)s %(name)s %(message)s',
+    datefmt='%Y-%m-%d %H:%M:%S',
+    handlers=[
+        logging.FileHandler(f"yolo_{now.strftime('%Y-%m-%d')}.log"),
+        logging.StreamHandler(sys.stdout)
+    ]
+)
 
 ROW_MAP = dict(
     ADA=15,
@@ -162,9 +174,9 @@ class Yolo:
 
     def trigger_yth_refresh(self):
         logger.info(f"Triggering YTH refresh")
-        self.update_sheet_values("R1", [['FALSE']])
+        self.update_sheet_values("Q1", [['FALSE']])
         time.sleep(1)
-        self.update_sheet_values("R1", [['TRUE']])
+        self.update_sheet_values("Q1", [['TRUE']])
         time.sleep(10)
 
     def update_yth_balances(self):
@@ -421,14 +433,22 @@ class Yolo:
 
             }
         )
+        fills_df.set_index('oid', inplace=True)
         fills_df['time'] = pd.to_datetime(fills_df['time'], unit='ms')
         fills_df = fills_df.round({"closedPnl": 2})
-        fills_df = fills_df.rename(columns={"px": "fill_price", "sz": "size", "closedPnl": "pnl"})
-        fills_df = fills_df.sort_values("time")
+        fills_df = fills_df.rename(columns={
+            "px": "fill_price",
+            "sz": "fill_size",
+            "closedPnl": "pnl",
+            "time": "fill_time"
+        })
+        if 'id' in fills_df.columns:
+            fills_df = fills_df.drop("id", axis=1)
+        fills_df = fills_df.sort_values("fill_time")
 
         return fills_df
 
-    def build_orders_df(self, orders: list):
+    def build_orders_df(self, orders: list): # TODO
         """
            coin     size side   limit_price  tif   oid
         0   ADA  88.0000    B       0.66854  Alo  None
@@ -436,29 +456,52 @@ class Yolo:
         2   BNB   0.0860    A    1118.70000  Alo  None
         3   BTC   0.0034    B  110850.00000  Alo  None
         """
-        df = pd.DataFrame([asdict(x) for x in orders])
-        df['time'] = pd.to_datetime(df['time'], unit='ms')
-        return df
+        orders_by_oid = [x.oid for x in orders]
+        logger.info(f"Building orders dataframe for: {orders_by_oid}")
+        orders_df = pd.DataFrame([asdict(x) for x in orders])
+        orders_df['time'] = pd.to_datetime(orders_df['time'], unit='ms')
+        orders_df.set_index('oid', inplace=True)
+        if 'id' in orders_df.columns:
+            orders_df = orders_df.drop('id', axis=1)
+        orders_df.rename(columns={'size': 'order_size', 'time': 'order_time'}, inplace=True)
+
+        return orders_df
 
     def report(self, write_csv=True):
         datestamp = datetime.datetime.now().strftime("%Y-%m-%d")
 
         initial_state_df = pd.DataFrame.from_dict(self.initial_state, orient='index')
-        print("Initial state")
+        print(f"Initial state")
         print_full(initial_state_df)
 
         orders_df = self.build_orders_df(self.orders)
-        print("Orders")
+        print(f"\nOrders")
         print_full(orders_df)
 
         fills_df = self.get_recent_fills()
-        print("Fills")
+        print(f"\nFills")
         print_full(fills_df)
+
+        summ_df = orders_df.merge(fills_df, on=["oid", "coin", "side"], how='right')
+        summ_df = summ_df.merge(initial_state_df, on="coin", how='left')
+        summ_df.set_index('coin', inplace=True)
+        summ_df = summ_df.drop(['position', 'trade'], axis=1)
+        summ_df = summ_df.replace(np.nan, '', regex=True)
+        summ_df = summ_df.loc[:,
+             ['arrival_price', 'side', 'trade_val', 'order_time', 'order_size',
+              'limit_price', 'tif', 'fill_time', 'fill_price', 'fill_size', 'dir',
+              'crossed', 'pnl', 'fee']]
+        # sort by coin
+        summ_df = summ_df.sort_values("coin")
+
+        print(f"\nSummary")
+        print_full(summ_df)
 
         if write_csv:
             initial_state_df.to_csv(f"data/yolo_initial_state_{datestamp}.csv")
             orders_df.to_csv(f"data/yolo_orders_{datestamp}.csv")
             fills_df.to_csv(f"data/yolo_fills_{datestamp}.csv")
+            summ_df.to_csv(f"data/yolo_summary_{datestamp}.csv")
 
 
 def print_full(x):
@@ -466,7 +509,7 @@ def print_full(x):
     pd.set_option("display.max_columns", None)
     pd.set_option("display.width", 2000)
     pd.set_option("display.max_colwidth", None)
-    print(x)
+    logger.info(f"\n{x}")
     pd.reset_option("display.max_rows")
     pd.reset_option("display.max_columns")
     pd.reset_option("display.width")
@@ -497,9 +540,9 @@ def pre_report():
     yolo.shutdown()
 
 def direction_category(value):
-    if value < 0.0:
+    if value > 0.0:
         return "B"
-    elif value > 0.0:
+    elif value < 0.0:
         return "A"
     else:
         return ""
@@ -516,46 +559,62 @@ def do_yolo():
 def recent_fills():
     yolo = Yolo(ensure_update=False)
     df = yolo.get_recent_fills()
-    df.sort_values("time", inplace=True)
     print_full(df)
+    #df.to_csv(f"data/yolo_fills_TEST.csv")
     yolo.shutdown()
 
 
 def test_build_df_from_orders():
     yolo = Yolo(ensure_update=False)
     orders = []
-    orders.append(Order(coin="ADA", side="B", size=88.0, limit_price=0.66854, tif='Alo'))
-    orders.append(Order(coin='AVAX', size=2.57, side="A", limit_price=20.718, tif='Alo'))
-    orders.append(Order(coin='BNB', size=0.086, side="A", limit_price=1118.7, tif='Alo'))
-    orders.append(Order(coin='BTC', size=0.0034, side="B", limit_price=110850.0, tif='Alo'))
+    orders.append(Order(coin="ADA", side="B", size=88.0, limit_price=0.66854, tif='Alo', oid="1"))
+    orders.append(Order(coin='AVAX', size=2.57, side="A", limit_price=20.718, tif='Alo', oid="2"))
+    orders.append(Order(coin='BNB', size=0.086, side="A", limit_price=1118.7, tif='Alo', oid="3"))
+    orders.append(Order(coin='BTC', size=0.0034, side="B", limit_price=110850.0, tif='Alo', oid="4"))
     df = yolo.build_orders_df(orders)
     print_full(df)
+    #df.to_csv(f"data/yolo_orders_TEST.csv")
 
 
 def test_combine():
-    #yolo = Yolo(ensure_update=False)
+    is_df = pd.read_csv("data/yolo_initial_state_2025-11-11.csv", index_col="coin")
+    is_df['side'] = is_df['trade'].map(direction_category)
+    is_df['trade'] = abs(is_df['trade'])
+    is_df['trade_val'] = abs(is_df['trade_val'])
+
     orders_df = pd.read_csv("data/yolo_orders_2025-11-11.csv")
+    orders_df.set_index('oid', inplace=True)
+    orders_df.rename(columns={'size': 'order_size', 'time': 'order_time'}, inplace=True)
+
     fills_df = pd.read_csv("data/yolo_fills_2025-11-11.csv")
+    fills_df.set_index('oid', inplace=True)
+    fills_df.rename(columns={'size': 'fill_size', 'time': 'fill_time'}, inplace=True)
 
-    #df = pd.concat([orders_df, fills_df])
-    df = orders_df.merge(fills_df, on=["oid", "coin", "side"], how='outer')
+    df = orders_df.merge(fills_df, on=["oid", "coin", "side"], how='right')
+    df = df.merge(is_df, on=["coin", "side"], how='left')
+    df.set_index('coin', inplace=True)
+    df = df.drop(['position', 'trade'], axis=1)
+    df = df.replace(np.nan, '', regex=True)
+    df = df.loc[:, ['arrival_price', 'side', 'trade_val', 'order_time', 'order_size', 'limit_price', 'tif', 'fill_time', 'fill_price', 'fill_size', 'dir', 'crossed', 'pnl', 'fee']]
+    # sort by coin
+    df = df.sort_values("coin")
 
-    print_full(orders_df)
-    print("")
-    print_full(fills_df)
+    print_full(is_df)
+    # print("")
+    # print_full(fills_df)
     print("")
     print_full(df)
 
+def test_initial_state():
+    yolo = Yolo(ensure_update=False)
+    initial_state_df = pd.DataFrame.from_dict(yolo.initial_state, orient='index')
+    initial_state_df.index.name = "coin"
+    print(f"Initial state")
+    print_full(initial_state_df)
+    #initial_state_df.to_csv(f"data/yolo_initial_state_TEST.csv")
+
 
 if __name__ == "__main__":
-    now = datetime.datetime.now()
-    logging.basicConfig(
-        level=logging.INFO,
-        format='%(asctime)s %(levelname)s %(name)s %(message)s',
-        datefmt='%Y-%m-%d %H:%M:%S',
-        stream=sys.stdout,
-        #filename=f"yolo_{now.strftime('%Y-%m-%d')}.log"
-    )
     #manual_order(coin="BTC", size=0.0019, side="B")
     #manual_order(coin="ADA", size=55.0, side="B", tif="Gtc")
     #update_sheet_positions()
@@ -565,3 +624,5 @@ if __name__ == "__main__":
     #test_build_df_from_orders()
     #pre_report()
     test_combine()
+    #test_initial_state()
+    #test_build_df_from_orders()
