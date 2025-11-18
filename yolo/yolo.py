@@ -15,13 +15,15 @@ from yolo.hl_utils import setup_hl
 from dotenv import dotenv_values
 from dataclasses import dataclass, asdict
 
+LOG_DIR = "/Users/ageach/Documents/logs/yolo"
+
 now = datetime.datetime.now()
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s %(levelname)s %(name)s %(message)s',
     datefmt='%Y-%m-%d %H:%M:%S',
     handlers=[
-        logging.FileHandler(f"yolo_{now.strftime('%Y-%m-%d')}.log"),
+        logging.FileHandler(f"{LOG_DIR}/yolo_{now.strftime('%Y-%m-%d')}.log"),
         logging.StreamHandler(sys.stdout)
     ]
 )
@@ -338,11 +340,27 @@ class Yolo:
         if order_map is None:
             order_map = dict()
 
-        # updating YTH spreadsheet balances
-        self.update_yth_balances()
+        try:
+            # cancel any open orders
+            open_orders = self.hl_info.open_orders(self.hl_address)
+            if len(open_orders) > 0:
+                logger.info(f"Cancelling {len(open_orders)} open orders")
+                for open_order in open_orders:
+                    logger.info(f"cancelling order {open_order}")
+                    self.hl_exchange.cancel(open_order["coin"], open_order["oid"])
+                logger.info("Cancelling done")
 
-        # create orders
-        order_map = self.create_orders(order_map, skip=skip, all_gtc=all_gtc)
+            # update YTH sheet with new positions
+            self.update_yth_positions()
+
+            # updating YTH spreadsheet balances
+            self.update_yth_balances()
+
+            # create orders
+            order_map = self.create_orders(order_map, skip=skip, all_gtc=all_gtc)
+
+        except Exception as e:
+            logger.error(f"Error creating order batch: {e}")
 
         # wait for fills
         if len(order_map) > 0:
@@ -352,22 +370,6 @@ class Yolo:
                 if self.no_more_open_orders():
                     break
 
-        # cancel open orders
-        open_orders = self.hl_info.open_orders(self.hl_address)
-        logger.info("Cancelling open orders")
-        for open_order in open_orders:
-            logger.info(f"cancelling order {open_order}")
-            self.hl_exchange.cancel(open_order["coin"], open_order["oid"])
-        logger.info("Cancelling done")
-
-        # update sheet with new positions
-        self.update_yth_positions()
-
-        # check YES columns?
-
-        # write daily balance record somewhere
-
-        # record statistics
         logger.info("Done")
 
     def do_yolo_orders(self, skip=None):
@@ -381,6 +383,7 @@ class Yolo:
 
         logger.info("YOLO orders done.")
         self.report()
+        self.report_stats()
 
     def wait_for_yth_ready(self):
         logger.info("Checking YOLO weights update timestamp")
@@ -396,7 +399,7 @@ class Yolo:
     def get_api_last_refresh(self):
         rwapi = self.sheets.values().get(
             spreadsheetId=self.ss_id,
-            range="Trades!R2:R5"
+            range="Trades!Q2:Q5"
         ).execute()
         rwapi_values = rwapi.get('values', [])
         last_refresh = datetime.datetime.strptime(rwapi_values[0][0], "%Y-%m-%d")
@@ -471,6 +474,7 @@ class Yolo:
         datestamp = datetime.datetime.now().strftime("%Y-%m-%d")
 
         initial_state_df = pd.DataFrame.from_dict(self.initial_state, orient='index')
+        initial_state_df.index.name = "coin"
         print(f"Initial state")
         print_full(initial_state_df)
 
@@ -482,8 +486,31 @@ class Yolo:
         print(f"\nFills")
         print_full(fills_df)
 
+        if write_csv:
+            initial_state_df.to_csv(f"data/yolo_initial_state_{datestamp}.csv")
+            orders_df.to_csv(f"data/yolo_orders_{datestamp}.csv")
+            fills_df.to_csv(f"data/yolo_fills_{datestamp}.csv")
+
+    def report_stats(self, datestamp=None, write_csv=True):
+
+        if datestamp is None:
+            datestamp = datetime.datetime.now().strftime("%Y-%m-%d")
+
+        is_df = pd.read_csv(f"data/yolo_initial_state_{datestamp}.csv", index_col="coin")
+        is_df['side'] = is_df['trade'].map(direction_category)
+        is_df['trade'] = abs(is_df['trade'])
+        is_df['trade_val'] = abs(is_df['trade_val'])
+
+        orders_df = pd.read_csv(f"data/yolo_orders_{datestamp}.csv")
+        orders_df.set_index('oid', inplace=True)
+        orders_df.rename(columns={'size': 'order_size', 'time': 'order_time'}, inplace=True)
+
+        fills_df = pd.read_csv(f"data/yolo_fills_{datestamp}.csv")
+        fills_df.set_index('oid', inplace=True)
+        fills_df.rename(columns={'size': 'fill_size', 'time': 'fill_time'}, inplace=True)
+
         summ_df = orders_df.merge(fills_df, on=["oid", "coin", "side"], how='right')
-        summ_df = summ_df.merge(initial_state_df, on="coin", how='left')
+        summ_df = summ_df.merge(is_df, on=["coin", "side"], how='left')
         summ_df.set_index('coin', inplace=True)
         summ_df = summ_df.drop(['position', 'trade'], axis=1)
         summ_df = summ_df.replace(np.nan, '', regex=True)
@@ -498,10 +525,8 @@ class Yolo:
         print_full(summ_df)
 
         if write_csv:
-            initial_state_df.to_csv(f"data/yolo_initial_state_{datestamp}.csv")
-            orders_df.to_csv(f"data/yolo_orders_{datestamp}.csv")
-            fills_df.to_csv(f"data/yolo_fills_{datestamp}.csv")
             summ_df.to_csv(f"data/yolo_summary_{datestamp}.csv")
+
 
 
 def print_full(x):
@@ -563,6 +588,11 @@ def recent_fills():
     #df.to_csv(f"data/yolo_fills_TEST.csv")
     yolo.shutdown()
 
+def order_status_by_oid(oid):
+    yolo = Yolo(ensure_update=False)
+    order_status = yolo.hl_info.query_order_by_oid(yolo.hl_address, oid)
+    logger.info(f"order_status for {oid}: {order_status}")
+    yolo.shutdown()
 
 def test_build_df_from_orders():
     yolo = Yolo(ensure_update=False)
@@ -576,34 +606,10 @@ def test_build_df_from_orders():
     #df.to_csv(f"data/yolo_orders_TEST.csv")
 
 
-def test_combine():
-    is_df = pd.read_csv("data/yolo_initial_state_2025-11-11.csv", index_col="coin")
-    is_df['side'] = is_df['trade'].map(direction_category)
-    is_df['trade'] = abs(is_df['trade'])
-    is_df['trade_val'] = abs(is_df['trade_val'])
-
-    orders_df = pd.read_csv("data/yolo_orders_2025-11-11.csv")
-    orders_df.set_index('oid', inplace=True)
-    orders_df.rename(columns={'size': 'order_size', 'time': 'order_time'}, inplace=True)
-
-    fills_df = pd.read_csv("data/yolo_fills_2025-11-11.csv")
-    fills_df.set_index('oid', inplace=True)
-    fills_df.rename(columns={'size': 'fill_size', 'time': 'fill_time'}, inplace=True)
-
-    df = orders_df.merge(fills_df, on=["oid", "coin", "side"], how='right')
-    df = df.merge(is_df, on=["coin", "side"], how='left')
-    df.set_index('coin', inplace=True)
-    df = df.drop(['position', 'trade'], axis=1)
-    df = df.replace(np.nan, '', regex=True)
-    df = df.loc[:, ['arrival_price', 'side', 'trade_val', 'order_time', 'order_size', 'limit_price', 'tif', 'fill_time', 'fill_price', 'fill_size', 'dir', 'crossed', 'pnl', 'fee']]
-    # sort by coin
-    df = df.sort_values("coin")
-
-    print_full(is_df)
-    # print("")
-    # print_full(fills_df)
-    print("")
-    print_full(df)
+def test_report_stats():
+    yolo = Yolo(ensure_update=False)
+    yolo.report_stats("2025-11-15")
+    yolo.shutdown()
 
 def test_initial_state():
     yolo = Yolo(ensure_update=False)
@@ -619,10 +625,11 @@ if __name__ == "__main__":
     #manual_order(coin="ADA", size=55.0, side="B", tif="Gtc")
     #update_sheet_positions()
     #update_sheet_position_for_coin("SOL")
-    # do_yolo()
+    do_yolo()
     #recent_fills()
     #test_build_df_from_orders()
     #pre_report()
-    test_combine()
+    #test_report_stats()
     #test_initial_state()
     #test_build_df_from_orders()
+    #order_status_by_oid(238394154478)
