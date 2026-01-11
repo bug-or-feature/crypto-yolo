@@ -1,7 +1,9 @@
+import os
 import time
 import sys
 import datetime
 import logging
+import traceback
 
 import pandas as pd
 import numpy as np
@@ -88,8 +90,14 @@ class Yolo:
             self.update_yth_balances()
             self.wait_for_yth_ready()
 
-        # remember initial state of spreadsheet
-        self.initial_state = self.get_yth_data()
+        # write out initial state of spreadsheet
+        # TODO check initial state to make sure its not all zeros
+        datestamp = datetime.datetime.now().strftime("%Y-%m-%d")
+        initial_state_df = pd.DataFrame.from_dict(self.get_yth_data(), orient='index')
+        initial_state_df.index.name = "coin"
+        is_filename = f"data/yolo_initial_state_{datestamp}.csv"
+        if not os.path.exists(is_filename):
+            initial_state_df.to_csv(f"data/yolo_initial_state_{datestamp}.csv")
 
         # remember orders
         self.orders = list()
@@ -131,6 +139,12 @@ class Yolo:
             if coin in ROW_MAP:
                 row_num = ROW_MAP[coin]
                 self.update_sheet_values(f"{POSITION_ROW}{row_num}", [[size]])
+
+    def update_yth_positions_new(self):
+        logger.info("Updating positions in YTH spreadsheet")
+        hl_data = dict(sorted(self.get_hl_data().items()))
+        values = [[data['szi']] for data in hl_data.values()]
+        self.update_sheet_values("I15:24", values)
 
     def update_yth_position_for_coin(self, coin):
         logger.info(f"Updating position for {coin} in YTH spreadsheet")
@@ -214,14 +228,16 @@ class Yolo:
                     logger.info(f"Skipping {coin}")
                     continue
 
-                logger.info(f"Processing {coin}")
                 instr_data = spreadsheet_data[coin]
 
                 # skip trades less than $10
                 abs_trade_val = abs(float(instr_data["trade_val"]))
-                if abs_trade_val < 10.0:
+                if abs_trade_val > 10.0:
+                    logger.info(f"Processing {coin}")
+                else:
                     logger.info(
-                        f"Trade value for {coin} is USD {abs_trade_val} (min 10.0), so skipping trade")
+                        f"Trade value for {coin} is USD {abs_trade_val} (min 10.0), "
+                        f"so skipping")
                     orders.add(coin)
                     continue
 
@@ -261,7 +277,7 @@ class Yolo:
                         logger.info(f"Order status: {order_status}")
                         orders.add(coin)
                         order_map[coin] = oid
-                        order.time = datetime.datetime.fromtimestamp(order_status["order"]["statusTimestamp"] / 1000)
+                        self.set_time_for_order(order, order_status)
                         order.oid = oid
                         self.orders.append(order)
                         logger.info(f"Resting order status by oid: {order_status}")
@@ -270,7 +286,7 @@ class Yolo:
                         order_status = self.hl_info.query_order_by_oid(self.hl_address, oid)
                         orders.add(coin)
                         order_map[coin] = oid
-                        order.time = datetime.datetime.fromtimestamp(order_status["order"]["statusTimestamp"] / 1000)
+                        self.set_time_for_order(order, order_status)
                         order.oid = oid
                         self.orders.append(order)
                         logger.info(f"Filled order status by oid: {order_status}")
@@ -287,6 +303,17 @@ class Yolo:
 
 
         return order_map
+
+    @staticmethod
+    def set_time_for_order(order: Order, order_status: dict):
+        try:
+            ts_raw = order_status["order"]["statusTimestamp"]
+            logger.info(f"Attempting to create timestamp from {ts_raw}")
+            order.time = datetime.datetime.fromtimestamp(
+                order_status["order"]["statusTimestamp"] / 1000)
+        except Exception as e:
+            logger.error(f"Error setting time for order: {e}, trying manually")
+            order.time = datetime.datetime.now()
 
     def do_manual_order(self, coin="BTC", raw_size=0.0, side="B", tif="Alo"):
 
@@ -361,8 +388,10 @@ class Yolo:
 
         except Exception as e:
             logger.error(f"Error creating order batch: {e}")
+            traceback.print_stack()
 
         # wait for fills
+        # TODO only wait if any open orders
         if len(order_map) > 0:
             for num in range(5, 0, -1):
                 logger.info(f"Waiting for fills... {num}")
@@ -405,9 +434,24 @@ class Yolo:
         last_refresh = datetime.datetime.strptime(rwapi_values[0][0], "%Y-%m-%d")
         return last_refresh
 
-    def get_recent_fills(self):
-        start = datetime.datetime.today().replace(hour=10, minute=0, second=0, microsecond=0)
-        fills = self.hl_info.user_fills_by_time(self.hl_address, int(start.timestamp() * 1000))
+    def get_recent_fills(self, start_time=None, end_time=None):
+        if start_time is None:
+            start_time = datetime.datetime.today().replace(
+                hour=10, minute=0, second=0, microsecond=0
+            )
+
+        if end_time is None:
+            fills = self.hl_info.user_fills_by_time(
+                self.hl_address,
+                int(start_time.timestamp() * 1000)
+            )
+        else:
+            fills = self.hl_info.user_fills_by_time(
+                self.hl_address,
+                int(start_time.timestamp() * 1000),
+                int(end_time.timestamp() * 1000)
+            )
+
         cols = [
             "coin",
             "px",
@@ -462,6 +506,8 @@ class Yolo:
         orders_by_oid = [x.oid for x in orders]
         logger.info(f"Building orders dataframe for: {orders_by_oid}")
         orders_df = pd.DataFrame([asdict(x) for x in orders])
+        # logger.info("Printing full raw df:")
+        # print_full(orders_df)
         orders_df['time'] = pd.to_datetime(orders_df['time'], unit='ms')
         orders_df.set_index('oid', inplace=True)
         if 'id' in orders_df.columns:
@@ -473,21 +519,22 @@ class Yolo:
     def report(self, write_csv=True):
         datestamp = datetime.datetime.now().strftime("%Y-%m-%d")
 
-        initial_state_df = pd.DataFrame.from_dict(self.initial_state, orient='index')
-        initial_state_df.index.name = "coin"
-        print(f"Initial state")
-        print_full(initial_state_df)
+        if len(self.orders) > 0:
+            print("Building orders from internal record")
+            orders_df = self.build_orders_df(self.orders)
+        else:
+            print("Building orders from passed list of oids")
+            order_list = build_order_list_by_id([265830774895, 265830787911, 265830800942, 265830819307, 265830834713, 265830852771, 265830930426, 265830962652, 265830994851, 265831007218, 265831563669, 265832201124, 265832745068])
+            orders_df = self.build_orders_df(order_list)
 
-        orders_df = self.build_orders_df(self.orders)
-        print(f"\nOrders")
+        print("\nOrders")
         print_full(orders_df)
 
         fills_df = self.get_recent_fills()
-        print(f"\nFills")
+        print("\nFills")
         print_full(fills_df)
 
         if write_csv:
-            initial_state_df.to_csv(f"data/yolo_initial_state_{datestamp}.csv")
             orders_df.to_csv(f"data/yolo_orders_{datestamp}.csv")
             fills_df.to_csv(f"data/yolo_fills_{datestamp}.csv")
 
@@ -583,9 +630,12 @@ def do_yolo():
 
 def recent_fills():
     yolo = Yolo(ensure_update=False)
-    df = yolo.get_recent_fills()
+    df = yolo.get_recent_fills(
+        start_time=datetime.datetime(2026, 1, 9, hour=9),
+        end_time=datetime.datetime(2026, 1, 9, hour=11)
+    )
     print_full(df)
-    #df.to_csv(f"data/yolo_fills_TEST.csv")
+    df.to_csv(f"data/yolo_fills_TEST.csv")
     yolo.shutdown()
 
 def order_status_by_oid(oid):
@@ -606,9 +656,15 @@ def test_build_df_from_orders():
     #df.to_csv(f"data/yolo_orders_TEST.csv")
 
 
-def test_report_stats():
+def do_reports():
     yolo = Yolo(ensure_update=False)
-    yolo.report_stats("2025-11-15")
+    yolo.report(write_csv=True)
+    yolo.shutdown()
+
+def do_report_stats(datestamp=None):
+    yolo = Yolo(ensure_update=False)
+    yolo.report_stats(datestamp=datestamp, write_csv=True)
+    yolo.shutdown()
     yolo.shutdown()
 
 def test_initial_state():
@@ -619,6 +675,26 @@ def test_initial_state():
     print_full(initial_state_df)
     #initial_state_df.to_csv(f"data/yolo_initial_state_TEST.csv")
 
+def build_order_list_by_id(id_list: list[int]):
+    yolo = Yolo(ensure_update=False)
+    orders = []
+    for oid in id_list:
+        order_resp = yolo.hl_info.query_order_by_oid(yolo.hl_address, oid)
+        order_obj = order_resp["order"]["order"]
+        #order = Order(**order_obj)
+        order = Order(
+            oid=int(oid),
+            coin=order_obj['coin'],
+            side=order_obj['side'],
+            size=order_obj['sz'],
+            limit_price=order_obj['limitPx'],
+            tif=order_obj['tif'],
+            time=datetime.datetime.fromtimestamp(order_obj['timestamp'] / 1000),
+        )
+        orders.append(order)
+    print(f"Orders by ID: {orders}")
+    return orders
+
 
 if __name__ == "__main__":
     #manual_order(coin="BTC", size=0.0019, side="B")
@@ -626,10 +702,14 @@ if __name__ == "__main__":
     #update_sheet_positions()
     #update_sheet_position_for_coin("SOL")
     do_yolo()
+    #do_reports()
+    #do_report_stats()
+    #do_report_stats(datestamp=datetime.datetime(2026, 1, 9).strftime("%Y-%m-%d"))
     #recent_fills()
     #test_build_df_from_orders()
     #pre_report()
     #test_report_stats()
     #test_initial_state()
     #test_build_df_from_orders()
-    #order_status_by_oid(238394154478)
+    # order_status_by_oid(238394154478)
+    #build_order_list_by_id([256653814187])
