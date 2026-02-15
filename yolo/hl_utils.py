@@ -1,4 +1,4 @@
-import json
+
 import os
 import logging
 import eth_account
@@ -11,12 +11,8 @@ logger = logging.getLogger("hl_utils")
 
 # from https://github.com/hyperliquid-dex/hyperliquid-python-sdk/blob/master/examples/example_utils.py
 def setup_hl(base_url=None, skip_ws=False, perp_dexs=None):
-    root = os.path.abspath(os.curdir)
-    config_path = os.path.join(root, "hl_config.json")
-    with open(config_path) as f:
-        config = json.load(f)
-    account: LocalAccount = eth_account.Account.from_key(config["secret_key"])
-    address = config["account_address"]
+    account: LocalAccount = eth_account.Account.from_key(os.environ["HYPERLIQUID_PK"])
+    address = os.environ["HYPERLIQUID_VAULT"]
     if address == "":
         address = account.address
     logger.info(f"Running with account address: {address}")
