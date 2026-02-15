@@ -4,18 +4,21 @@ import sys
 import datetime
 import logging
 import traceback
+import json
+from dataclasses import dataclass, asdict
 
+import requests
 import pandas as pd
 import numpy as np
+
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
 from hyperliquid.utils import constants
-from yolo.hl_utils import setup_hl
+from dotenv import load_dotenv
 
-from dotenv import dotenv_values
-from dataclasses import dataclass, asdict
+from yolo.hl_utils import setup_hl
 
 LOG_DIR = "/Users/ageach/Documents/logs/yolo"
 
@@ -43,11 +46,20 @@ ROW_MAP = dict(
     XRP=24,
 )
 
-BASE = "https://api.robotwealth.com/v1"
+BASE = "https://api.robotwealth.com/v1/yolo/"
 MAX_DECIMALS = 6
 POSITION_ROW ="I"
 
+mults = {
+    "trade_buffer": 0.1,
+    "momentum_multiplier": 1.10,
+    "trend_multiplier": 1.10,
+    "carry_multiplier": 0.80
+}
+
 logger = logging.getLogger("yolo")
+load_dotenv()
+
 
 @dataclass
 class Order:
@@ -60,44 +72,47 @@ class Order:
     time: datetime = None
 
 class Yolo:
-    def __init__(self, ensure_update=True):
+    def __init__(self, perform_init=True, ensure_update=True):
 
         logger.info("starting")
 
-        # connect to google
-        config = dotenv_values(".env")
-        creds = service_account.Credentials.from_service_account_file(
-            config["GOOGLE_CREDENTIALS_FILE"]
-        )
-        self.google_service = build('sheets', 'v4', credentials=creds)
-        self.sheets = self.google_service.spreadsheets()
+        self._session = requests.Session()
+        self._session.headers.update({"User-Agent": "Mozilla/5.0"})
 
-        # google sheet ID
-        self.ss_id = config["SPREADSHEET_ID"]
+        if perform_init:
+            # connect to google
+            creds = service_account.Credentials.from_service_account_file(
+                os.environ["GOOGLE_CREDENTIALS_FILE"]
+            )
+            self.google_service = build('sheets', 'v4', credentials=creds)
+            self.sheets = self.google_service.spreadsheets()
 
-        # connect to HL
-        self.hl_address, self.hl_info, self.hl_exchange = setup_hl(
-            constants.MAINNET_API_URL, skip_ws=True
-        )
+            # google sheet ID
+            self.ss_id = os.environ["SPREADSHEET_ID"]
 
-        # create a map of roundings
-        self.size_map = dict()
-        meta = self.hl_info.meta()
-        for asset_info in meta["universe"]:
-            self.size_map[asset_info["name"]] = asset_info["szDecimals"]
+            # connect to HL
+            self.hl_address, self.hl_info, self.hl_exchange = setup_hl(
+                constants.MAINNET_API_URL, skip_ws=True
+            )
 
-        if ensure_update:
-            self.update_yth_balances()
-            self.wait_for_yth_ready()
+            # create a map of roundings
+            self.size_map = dict()
+            meta = self.hl_info.meta()
+            for asset_info in meta["universe"]:
+                self.size_map[asset_info["name"]] = asset_info["szDecimals"]
 
-        # write out initial state of spreadsheet
-        # TODO check initial state to make sure its not all zeros
-        datestamp = datetime.datetime.now().strftime("%Y-%m-%d")
-        initial_state_df = pd.DataFrame.from_dict(self.get_yth_data(), orient='index')
-        initial_state_df.index.name = "coin"
-        is_filename = f"data/yolo_initial_state_{datestamp}.csv"
-        if not os.path.exists(is_filename):
-            initial_state_df.to_csv(f"data/yolo_initial_state_{datestamp}.csv")
+            if ensure_update:
+                self.update_yth_balances()
+                self.wait_for_yth_ready()
+
+            # write out initial state of spreadsheet
+            # TODO check initial state to make sure its not all zeros
+            datestamp = datetime.datetime.now().strftime("%Y-%m-%d")
+            initial_state_df = pd.DataFrame.from_dict(self.get_yth_data(), orient='index')
+            initial_state_df.index.name = "coin"
+            is_filename = f"data/yolo_initial_state_{datestamp}.csv"
+            if not os.path.exists(is_filename):
+                initial_state_df.to_csv(f"data/yolo_initial_state_{datestamp}.csv")
 
         # remember orders
         self.orders = list()
@@ -411,8 +426,9 @@ class Yolo:
             count += 1
 
         logger.info("YOLO orders done.")
-        self.report()
-        self.report_stats()
+        if len(self.orders) > 0:
+            self.report()
+            self.report_stats()
 
     def wait_for_yth_ready(self):
         logger.info("Checking YOLO weights update timestamp")
@@ -437,7 +453,7 @@ class Yolo:
     def get_recent_fills(self, start_time=None, end_time=None):
         if start_time is None:
             start_time = datetime.datetime.today().replace(
-                hour=10, minute=0, second=0, microsecond=0
+                hour=9, minute=0, second=0, microsecond=0
             )
 
         if end_time is None:
@@ -524,7 +540,7 @@ class Yolo:
             orders_df = self.build_orders_df(self.orders)
         else:
             print("Building orders from passed list of oids")
-            order_list = build_order_list_by_id([265830774895, 265830787911, 265830800942, 265830819307, 265830834713, 265830852771, 265830930426, 265830962652, 265830994851, 265831007218, 265831563669, 265832201124, 265832745068])
+            order_list = build_order_list_by_id([])
             orders_df = self.build_orders_df(order_list)
 
         print("\nOrders")
@@ -576,6 +592,139 @@ class Yolo:
 
 
 
+    def build_helper_df(self, weights: dict, vols: dict, date: datetime = None) -> pd.DataFrame:
+        weights_df = pd.DataFrame.from_dict(weights)
+        weights_df.set_index('ticker', inplace=True)
+        vols_df = pd.DataFrame.from_dict(vols)
+        vols_df.set_index('ticker', inplace=True)
+        weights_df = weights_df.merge(vols_df, on=["ticker", "date"], how='left')
+
+        weights_df.rename(
+            columns={
+                'arrival_price': 'price',
+                'momentum_megafactor': 'momentum',
+                'trend_megafactor': 'trend',
+                'carry_megafactor': 'carry',
+                'ewvol': 'vol',
+            },
+            inplace=True
+        )
+        weights_df = weights_df.loc[:, ['date', 'price', 'momentum', 'trend', 'carry', 'vol']]
+
+        weights_df["uct_weight"] = ((weights_df["momentum"] * mults["momentum_multiplier"]) +
+                                (weights_df["trend"] * mults["trend_multiplier"]) +
+                                (weights_df["carry"] * mults["carry_multiplier"])) / 3
+
+        weights_df["abs_comb_weight"] = abs(weights_df["uct_weight"])
+        weights_df["vol_scaled_weight"] = (weights_df["uct_weight"] / weights_df["vol"]).clip(-0.25, 0.25)
+        weights_df["abs_vol_scaled_weight"] = abs(weights_df["vol_scaled_weight"])
+
+        sum_abs_vol_scaled_weight = sum(weights_df["abs_vol_scaled_weight"])
+
+        if sum_abs_vol_scaled_weight > 1:
+            weights_df["vol_scaled_target_weight"] = weights_df["vol_scaled_weight"] / sum_abs_vol_scaled_weight
+        else:
+            weights_df["vol_scaled_target_weight"] = weights_df["vol_scaled_weight"]
+
+        weights_df["curr_pos"] = 0.0
+
+        hl_data = self.get_hl_data()
+        for coin, data in hl_data.items():
+            size = data['szi']
+            weights_df.at[f"{coin}USDT", 'curr_pos'] = float(size)
+
+        weights_df["curr_pos_val"] = weights_df["price"] * weights_df["curr_pos"]
+
+        user_state = self.hl_info.user_state(self.hl_address)
+        #hl_balance = round(float(user_state['marginSummary']['accountValue']), 2)
+        hl_balance = 5429.52
+
+        weights_df["curr_weight"] = (weights_df["curr_pos"] * weights_df["price"]) / hl_balance
+
+        for val in weights_df.index:
+            price = weights_df.loc[val, 'price']
+            curr_weight = weights_df.loc[val, 'curr_weight']
+            vst_weight = weights_df.loc[val, 'vol_scaled_target_weight']
+            if price == 0:
+                trade = 0.0
+            elif curr_weight == 0.0:
+                trade = (vst_weight * hl_balance) / price
+            elif abs(curr_weight - vst_weight) < mults["trade_buffer"] * abs(vst_weight):
+                trade = 0.0
+            else:
+                trade = (vst_weight - curr_weight) * hl_balance / price
+            weights_df.at[val, 'trades'] = trade
+
+        weights_df = weights_df.round(
+            {
+                "price": 2,
+                "momentum": 3,
+                "trend": 3,
+                "carry": 3,
+                "vol": 3,
+                "uct_weight": 3,
+                "vol_scaled_target_weight": 3,
+                "curr_pos_val": 2,
+                "curr_weight": 3,
+                "trades": 4,
+            }
+        )
+
+            #summ_df = summ_df.drop(['position', 'trade'], axis=1)
+        #print_full(weights_df)
+        print_full(weights_df[['price', 'momentum', 'trend', 'carry', 'vol',
+                               'uct_weight', 'vol_scaled_target_weight', "curr_pos",
+                               "curr_pos_val", "curr_weight", 'trades']])
+
+        return weights_df
+
+    def save_api_data(self, endpoint):
+        datestamp = datetime.datetime.now().strftime("%Y-%m-%d")
+        url = f"{BASE}{endpoint}?api_key={os.environ['RW_API_KEY']}&days=1"
+        resp = self._session.get(url)
+        json_dict = json.loads(resp.text)
+        with open(f"data_api/{endpoint}_{datestamp}.json", 'w', encoding='utf-8') as f:
+            json.dump(json_dict['data'], f, ensure_ascii=False, indent=2)
+
+    def get_latest_historical(self, days) -> pd.DataFrame:
+        url = f"{BASE}historical?api_key={os.environ['RW_API_KEY']}&days={days}"
+        resp = self._session.get(url)
+        json_dict = json.loads(resp.text)
+        weights_df = pd.DataFrame.from_dict(json_dict['data'])
+        weights_df.rename(
+            columns={
+                'arrival_price': 'price',
+                'carry_megafactor': 'carry',
+                'combo_weight': 'combo',
+                'ewma_volatility': 'vol',
+                'momentum_megafactor': 'momentum',
+                'trend_megafactor': 'trend',
+            },
+            inplace=True
+        )
+        weights_df.set_index(['date', 'ticker'], inplace=True)
+        weights_df = weights_df.round(
+            {
+                "price": 2,
+                "momentum": 3,
+                "trend": 3,
+                "carry": 3,
+                "combo": 3,
+                "vol": 3,
+            }
+        )
+        return weights_df
+
+    def update_history(self):
+        history_df = pd.read_parquet("data_api/history.parquet", engine="pyarrow")
+        latest = self.get_latest_historical(days=1)
+        try:
+            history_df = pd.concat([history_df, latest], axis=0, verify_integrity=True)
+            history_df.to_parquet("data_api/history.parquet", engine="pyarrow", index=True)
+        except ValueError as ve:
+            logger.error(f"Problem concatenating - likely already added. Not updating history file")
+
+
 def print_full(x):
     pd.set_option("display.max_rows", None)
     pd.set_option("display.max_columns", None)
@@ -595,6 +744,7 @@ def manual_order(coin="BTC", size=0.0001, side="B", tif="Alo"):
 
 def update_sheet_positions():
     yolo = Yolo()
+    yolo.update_yth_balances()
     yolo.update_yth_positions()
 
 def update_sheet_position_for_coin(coin):
@@ -628,12 +778,9 @@ def do_yolo():
     yolo.shutdown()
 
 
-def recent_fills():
+def recent_fills(start_time=None, end_time=None):
     yolo = Yolo(ensure_update=False)
-    df = yolo.get_recent_fills(
-        start_time=datetime.datetime(2026, 1, 9, hour=9),
-        end_time=datetime.datetime(2026, 1, 9, hour=11)
-    )
+    df = yolo.get_recent_fills(start_time=start_time, end_time=end_time)
     print_full(df)
     df.to_csv(f"data/yolo_fills_TEST.csv")
     yolo.shutdown()
@@ -695,6 +842,69 @@ def build_order_list_by_id(id_list: list[int]):
     print(f"Orders by ID: {orders}")
     return orders
 
+def save_api_files():
+    yolo = Yolo(perform_init=False)
+    yolo.save_api_data("weights")
+    yolo.save_api_data("volatilities")
+    yolo.save_api_data("historical")
+
+def check_orders_df():
+    datestamp = datetime.datetime.now().strftime("%Y-%m-%d")
+    weights = {}
+    vols = {}
+    with open(f'data_api/weights_{datestamp}.json') as file:
+        weights = json.load(file)
+    with open(f'data_api/volatilities_{datestamp}.json') as file:
+        vols = json.load(file)
+
+    #yolo = Yolo(ensure_update=False)
+    yolo = Yolo(perform_init=False)
+    yolo.build_helper_df(weights, vols)
+
+def write_yolo_history():
+    history = {}
+    with open('data_api/historical_2026-02-14.json') as file:
+        history = json.load(file)
+    history_df = pd.DataFrame.from_dict(history)
+    history_df.set_index(['date', 'ticker'], inplace=True)
+    history_df.rename(
+        columns={
+            'arrival_price': 'price',
+            'carry_megafactor': 'carry',
+            'combo_weight': 'combo',
+            'ewma_volatility': 'vol',
+            'momentum_megafactor': 'momentum',
+            'trend_megafactor': 'trend',
+        },
+        inplace=True
+    )
+    history_df = history_df.round(
+        {
+            "price": 2,
+            "momentum": 3,
+            "trend": 3,
+            "carry": 3,
+            "combo": 3,
+            "vol": 3,
+        }
+    )
+    history_df = history_df.loc[
+        :, ['price', 'momentum', 'trend', 'carry', 'vol', 'combo']]
+    history_df = history_df.sort_values(["date", "ticker"])
+    history_df.to_parquet("data_api/history.parquet", engine="pyarrow", index=True)
+    #print_full(history_df.head(20))
+    #print_full(history_df.tail(20))
+
+def read_yolo_history():
+    history_df = pd.read_parquet("data_api/history.parquet", engine="pyarrow")
+    print_full(history_df.head(20))
+    print_full(history_df.tail(20))
+
+
+def update_yolo_history():
+    yolo = Yolo(perform_init=False)
+    yolo.update_history()
+
 
 if __name__ == "__main__":
     #manual_order(coin="BTC", size=0.0019, side="B")
@@ -704,8 +914,12 @@ if __name__ == "__main__":
     do_yolo()
     #do_reports()
     #do_report_stats()
-    #do_report_stats(datestamp=datetime.datetime(2026, 1, 9).strftime("%Y-%m-%d"))
+    #do_report_stats(datestamp=datetime.datetime(2026, 1, 15).strftime("%Y-%m-%d"))
     #recent_fills()
+    # recent_fills(
+    #     start_time=datetime.datetime(2026, 1, 15, hour=9),
+    #     end_time=datetime.datetime(2026, 1, 15, hour=12)
+    # )
     #test_build_df_from_orders()
     #pre_report()
     #test_report_stats()
@@ -713,3 +927,8 @@ if __name__ == "__main__":
     #test_build_df_from_orders()
     # order_status_by_oid(238394154478)
     #build_order_list_by_id([256653814187])
+    #check_orders_df()
+    #save_api_files()
+    #write_yolo_history()
+    #read_yolo_history()
+    #update_yolo_history()
