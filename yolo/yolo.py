@@ -592,24 +592,17 @@ class Yolo:
 
 
 
-    def build_helper_df(self, weights: dict, vols: dict, date: datetime = None) -> pd.DataFrame:
-        weights_df = pd.DataFrame.from_dict(weights)
-        weights_df.set_index('ticker', inplace=True)
-        vols_df = pd.DataFrame.from_dict(vols)
-        vols_df.set_index('ticker', inplace=True)
-        weights_df = weights_df.merge(vols_df, on=["ticker", "date"], how='left')
+    def build_weights_df(self, date: datetime = None, hl_balance: float = None) -> pd.DataFrame:
+        # load history
+        history_df = pd.read_parquet("data_api/history.parquet", engine="pyarrow")
+        # filter by date
+        if date is None:
+            date = datetime.datetime.now()
+            date = date.replace(hour=0, minute=0, second=0, microsecond=0)
+        weights_df = history_df.loc[date.strftime("%Y-%m-%d"):]
+        weights_df = weights_df.droplevel(level=0)
 
-        weights_df.rename(
-            columns={
-                'arrival_price': 'price',
-                'momentum_megafactor': 'momentum',
-                'trend_megafactor': 'trend',
-                'carry_megafactor': 'carry',
-                'ewvol': 'vol',
-            },
-            inplace=True
-        )
-        weights_df = weights_df.loc[:, ['date', 'price', 'momentum', 'trend', 'carry', 'vol']]
+        weights_df = weights_df.loc[:, ['price', 'momentum', 'trend', 'carry', 'vol', 'combo']]
 
         weights_df["uct_weight"] = ((weights_df["momentum"] * mults["momentum_multiplier"]) +
                                 (weights_df["trend"] * mults["trend_multiplier"]) +
@@ -622,9 +615,9 @@ class Yolo:
         sum_abs_vol_scaled_weight = sum(weights_df["abs_vol_scaled_weight"])
 
         if sum_abs_vol_scaled_weight > 1:
-            weights_df["vol_scaled_target_weight"] = weights_df["vol_scaled_weight"] / sum_abs_vol_scaled_weight
+            weights_df["vst_weight"] = weights_df["vol_scaled_weight"] / sum_abs_vol_scaled_weight
         else:
-            weights_df["vol_scaled_target_weight"] = weights_df["vol_scaled_weight"]
+            weights_df["vst_weight"] = weights_df["vol_scaled_weight"]
 
         weights_df["curr_pos"] = 0.0
 
@@ -636,15 +629,15 @@ class Yolo:
         weights_df["curr_pos_val"] = weights_df["price"] * weights_df["curr_pos"]
 
         user_state = self.hl_info.user_state(self.hl_address)
-        #hl_balance = round(float(user_state['marginSummary']['accountValue']), 2)
-        hl_balance = 5429.52
+        if hl_balance is None:
+            hl_balance = round(float(user_state['marginSummary']['accountValue']), 2)
 
         weights_df["curr_weight"] = (weights_df["curr_pos"] * weights_df["price"]) / hl_balance
 
         for val in weights_df.index:
             price = weights_df.loc[val, 'price']
             curr_weight = weights_df.loc[val, 'curr_weight']
-            vst_weight = weights_df.loc[val, 'vol_scaled_target_weight']
+            vst_weight = weights_df.loc[val, 'vst_weight']
             if price == 0:
                 trade = 0.0
             elif curr_weight == 0.0:
@@ -653,7 +646,12 @@ class Yolo:
                 trade = 0.0
             else:
                 trade = (vst_weight - curr_weight) * hl_balance / price
-            weights_df.at[val, 'trades'] = trade
+            weights_df.at[val, 'trade'] = trade
+
+        weights_df["trade_val"] = weights_df["trade"] * weights_df["price"]
+        weights_df["post_trade_pos"] = weights_df["curr_pos"] + weights_df["trade"]
+        weights_df["post_trade_pos_val"] = weights_df["post_trade_pos"] * weights_df["price"]
+        weights_df["post_trade_weight"] = weights_df["post_trade_pos_val"] / hl_balance
 
         weights_df = weights_df.round(
             {
@@ -663,18 +661,23 @@ class Yolo:
                 "carry": 3,
                 "vol": 3,
                 "uct_weight": 3,
-                "vol_scaled_target_weight": 3,
+                "vst_weight": 3,
+                "curr_pos": 5,
                 "curr_pos_val": 2,
                 "curr_weight": 3,
-                "trades": 4,
+                "trade": 4,
+                "trade_val": 2,
+                "post_trade_pos": 5,
+                "post_trade_pos_val": 2,
+                "post_trade_weight": 3,
             }
         )
 
-            #summ_df = summ_df.drop(['position', 'trade'], axis=1)
-        #print_full(weights_df)
         print_full(weights_df[['price', 'momentum', 'trend', 'carry', 'vol',
-                               'uct_weight', 'vol_scaled_target_weight', "curr_pos",
-                               "curr_pos_val", "curr_weight", 'trades']])
+                               'uct_weight', 'vst_weight', "curr_pos",
+                               "curr_pos_val", "curr_weight", 'trade', 'trade_val',
+                               "post_trade_pos", "post_trade_pos_val",
+                               "post_trade_weight"]])
 
         return weights_df
 
@@ -685,6 +688,7 @@ class Yolo:
         json_dict = json.loads(resp.text)
         with open(f"data_api/{endpoint}_{datestamp}.json", 'w', encoding='utf-8') as f:
             json.dump(json_dict['data'], f, ensure_ascii=False, indent=2)
+        #return json_dict
 
     def get_latest_historical(self, days) -> pd.DataFrame:
         url = f"{BASE}historical?api_key={os.environ['RW_API_KEY']}&days={days}"
@@ -848,18 +852,15 @@ def save_api_files():
     yolo.save_api_data("volatilities")
     yolo.save_api_data("historical")
 
-def check_orders_df():
-    datestamp = datetime.datetime.now().strftime("%Y-%m-%d")
-    weights = {}
-    vols = {}
-    with open(f'data_api/weights_{datestamp}.json') as file:
-        weights = json.load(file)
-    with open(f'data_api/volatilities_{datestamp}.json') as file:
-        vols = json.load(file)
-
-    #yolo = Yolo(ensure_update=False)
+def check_historical_date():
     yolo = Yolo(perform_init=False)
-    yolo.build_helper_df(weights, vols)
+    hist = yolo.save_api_data("historical")
+    print(hist['data'][0]['date'])
+
+def check_weights_df(hl_balance: float = None):
+    yolo = Yolo(ensure_update=False)
+    #yolo = Yolo(perform_init=False)
+    yolo.build_weights_df(hl_balance=hl_balance)
 
 def write_yolo_history():
     history = {}
@@ -927,8 +928,10 @@ if __name__ == "__main__":
     #test_build_df_from_orders()
     # order_status_by_oid(238394154478)
     #build_order_list_by_id([256653814187])
-    #check_orders_df()
+    #check_weights_df()
+    #check_weights_df(hl_balance=5000.00)
     #save_api_files()
     #write_yolo_history()
     #read_yolo_history()
     #update_yolo_history()
+    #check_historical_date()
