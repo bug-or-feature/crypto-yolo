@@ -35,15 +35,15 @@ logging.basicConfig(
 
 ROW_MAP = dict(
     ADA=15,
-    AVAX=16,
-    BNB=17,
-    BTC=18,
-    DOGE=19,
-    ETH=20,
-    LINK=21,
-    SOL=22,
-    TRX=23,
-    XRP=24,
+    BNB=16,
+    BTC=17,
+    DOGE=18,
+    ETH=19,
+    HYPE=20,
+    SOL=21,
+    TRX=22,
+    XRP=23,
+    ZEC=24,
 )
 
 BASE = "https://api.robotwealth.com/v1/yolo/"
@@ -91,9 +91,7 @@ class Yolo:
             self.ss_id = os.environ["SPREADSHEET_ID"]
 
             # connect to HL
-            self.hl_address, self.hl_info, self.hl_exchange = setup_hl(
-                constants.MAINNET_API_URL, skip_ws=True
-            )
+            self.hl_address, self.hl_info, self.hl_exchange = setup_hl(skip_ws=True)
 
             # create a map of roundings
             self.size_map = dict()
@@ -155,11 +153,11 @@ class Yolo:
                 row_num = ROW_MAP[coin]
                 self.update_sheet_values(f"{POSITION_ROW}{row_num}", [[size]])
 
-    def update_yth_positions_new(self):
-        logger.info("Updating positions in YTH spreadsheet")
-        hl_data = dict(sorted(self.get_hl_data().items()))
-        values = [[data['szi']] for data in hl_data.values()]
-        self.update_sheet_values("I15:24", values)
+    # def update_yth_positions_new(self):
+    #     logger.info("Updating positions in YTH spreadsheet")
+    #     hl_data = dict(sorted(self.get_hl_data().items()))
+    #     values = [[data['szi']] for data in hl_data.values()]
+    #     self.update_sheet_values("I15:24", values)
 
     def update_yth_position_for_coin(self, coin):
         logger.info(f"Updating position for {coin} in YTH spreadsheet")
@@ -206,16 +204,28 @@ class Yolo:
     def trigger_yth_refresh(self):
         logger.info(f"Triggering YTH refresh")
         self.update_sheet_values("Q1", [['FALSE']])
-        time.sleep(1)
+        time.sleep(5)
         self.update_sheet_values("Q1", [['TRUE']])
-        time.sleep(10)
+        time.sleep(60)
 
     def update_yth_balances(self):
         logger.info(f"Updating YTH balances")
-        user_state = self.hl_info.user_state(self.hl_address)
-        hl_balance = round(float(user_state['marginSummary']['accountValue']), 2)
+        abstraction_state = self.hl_info.query_user_abstraction_state(self.hl_address)
+        if abstraction_state == "unifiedAccount":
+            balances = self.get_balances(self.hl_info.spot_user_state(self.hl_address))
+            hl_balance = balances['USDC']
+        else:
+            user_state = self.hl_info.user_state(self.hl_address)
+            hl_balance = round(float(user_state['marginSummary']['accountValue']), 2)
         self.update_sheet_values("B3", [[hl_balance]])
         self.update_sheet_values("B4", [[hl_balance]])
+
+    def get_balances(self, user_state):
+        balances = dict()
+        for bal in user_state["balances"]:
+            logger.info(f"{bal['coin']} balance: {bal['total']}")
+            balances[bal['coin']] = round(float(bal['total']), 2)
+        return balances
 
     @staticmethod
     def is_buy(side: str):
@@ -246,6 +256,8 @@ class Yolo:
                 instr_data = spreadsheet_data[coin]
 
                 # skip trades less than $10
+                # TODO handle corner case where price has moved since API weights generation,
+                # and now the required trade is too small
                 abs_trade_val = abs(float(instr_data["trade_val"]))
                 if abs_trade_val > 10.0:
                     logger.info(f"Processing {coin}")
@@ -266,6 +278,20 @@ class Yolo:
                 raw_px = float(mids[coin])
                 limit_price = round(float(f"{raw_px:.5g}"),
                                     MAX_DECIMALS - self.size_map[coin])
+
+                # # more accurate trade value
+                # acc_abs_trade_val = abs(raw_px * size)
+                # logger.info(f"Accurately processing {coin}: {raw_px} * {size} = {acc_abs_trade_val}")
+                # # skip trades less than $10
+                #
+                # if acc_abs_trade_val > 10.0:
+                #     logger.info(f"Accurately processing {coin}")
+                # else:
+                #     logger.info(
+                #         f"Accurate trade value for {coin} is USD {acc_abs_trade_val} (min 10.0), "
+                #         f"so skipping")
+                #     orders.add(coin)
+                #     continue
 
                 # Time in Force
                 if all_gtc or (coin in error_map and error_map[coin] >= 3):
@@ -777,10 +803,13 @@ def direction_category(value):
 def do_yolo():
     yolo = Yolo(ensure_update=True)
     yolo.do_yolo_orders()
-    #yolo.do_yolo_orders(skip=["DOGE"])
-    #yolo.do_yolo_orders(skip=["ADA","AVAX", "BNB", "BTC", "DOGE", "ETH", "LINK", "SOL", "TRX", "XRP"])
+    # yolo.do_yolo_orders(skip=["DOGE"])
+    # yolo.do_yolo_orders(skip=["ADA","AVAX", "BNB", "BTC", "DOGE", "ETH", "LINK", "SOL", "TRX", "XRP"])
     yolo.shutdown()
 
+def do_balances():
+    yolo = Yolo()
+    yolo.shutdown()
 
 def recent_fills(start_time=None, end_time=None):
     yolo = Yolo(ensure_update=False)
@@ -906,15 +935,43 @@ def update_yolo_history():
     yolo = Yolo(perform_init=False)
     yolo.update_history()
 
+def get_historic(date=None):
+    """Return the oids of historic orders placed on a given date.
+
+    Args:
+        date: A datetime.date, datetime.datetime, or "%Y-%m-%d" string.
+            Defaults to today.
+    """
+    if date is None:
+        target_date = datetime.datetime.now().date()
+    elif isinstance(date, str):
+        target_date = datetime.datetime.strptime(date, "%Y-%m-%d").date()
+    elif isinstance(date, datetime.datetime):
+        target_date = date.date()
+    else:
+        target_date = date
+
+    yolo = Yolo(ensure_update=False)
+    historic_orders = yolo.hl_info.historical_orders(yolo.hl_address)
+
+    oids = [
+        entry["order"]["oid"]
+        for entry in historic_orders
+        if datetime.datetime.fromtimestamp(entry["order"]["timestamp"] / 1000).date() == target_date
+    ]
+
+    return oids
+
 
 if __name__ == "__main__":
     #manual_order(coin="BTC", size=0.0019, side="B")
     #manual_order(coin="ADA", size=55.0, side="B", tif="Gtc")
-    #update_sheet_positions()
+    # update_sheet_positions()
     #update_sheet_position_for_coin("SOL")
+    # do_balances()
     do_yolo()
     #do_reports()
-    #do_report_stats()
+    # do_report_stats()
     #do_report_stats(datestamp=datetime.datetime(2026, 1, 15).strftime("%Y-%m-%d"))
     #recent_fills()
     # recent_fills(
@@ -935,3 +992,4 @@ if __name__ == "__main__":
     #read_yolo_history()
     #update_yolo_history()
     #check_historical_date()
+    # get_historic("2026-07-23")
