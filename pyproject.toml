@@ -11,10 +11,12 @@ requires-python = ">=3.10"
 dependencies = [
     "ccxt>=4.4.96",
     "google-api-python-client>=2.172.0",
-    "hyperliquid-python-sdk>=0.15.0",
+    "hyperliquid-python-sdk>=0.23.0",
+    "nautilus-trader>=1.202.0",
     "pandas>=2.3.1",
     "polars>=1.31.0",
     "python-dotenv>=1.1.1",
+    "requests>=2.32.3",
 ]
 
 [project.scripts]
