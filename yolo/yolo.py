@@ -1,22 +1,19 @@
-import os
-import time
-import sys
 import datetime
-import logging
-import traceback
 import json
-from dataclasses import dataclass, asdict
+import logging
+import os
+import sys
+import time
+import traceback
+from dataclasses import asdict, dataclass
 
-import requests
-import pandas as pd
 import numpy as np
-
+import pandas as pd
+import requests
+from dotenv import load_dotenv
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
-
-from hyperliquid.utils import constants
-from dotenv import load_dotenv
 
 from yolo.hl_utils import setup_hl
 
@@ -238,14 +235,14 @@ class Yolo:
             return "A"
 
     def trigger_yth_refresh(self):
-        logger.info(f"Triggering YTH refresh")
+        logger.info("Triggering YTH refresh")
         self.update_sheet_values("Q1", [['FALSE']])
         time.sleep(5)
         self.update_sheet_values("Q1", [['TRUE']])
         time.sleep(60)
 
     def update_yth_balances(self):
-        logger.info(f"Updating YTH balances")
+        logger.info("Updating YTH balances")
         abstraction_state = self.hl_info.query_user_abstraction_state(self.hl_address)
         if abstraction_state == "unifiedAccount":
             balances = self.get_balances(self.hl_info.spot_user_state(self.hl_address))
@@ -282,7 +279,7 @@ class Yolo:
     def create_orders(self, order_map=None, skip=None,
             all_gtc=False):
 
-        logger.info(f"Beginning limit order creation")
+        logger.info("Beginning limit order creation")
 
         if order_map is None:
             order_map = dict()
@@ -293,7 +290,7 @@ class Yolo:
 
         orders = set()
         while len(orders) < (len(ROW_MAP.keys()) - len(skip)):
-            for coin in ROW_MAP.keys():
+            for coin in ROW_MAP:
                 if coin in orders:
                     continue
 
@@ -678,7 +675,7 @@ class Yolo:
         # sort by coin
         summ_df = summ_df.sort_values("coin")
 
-        print(f"\nSummary")
+        print("\nSummary")
         print_full(summ_df)
 
         if write_csv:
@@ -819,8 +816,8 @@ class Yolo:
         try:
             history_df = pd.concat([history_df, latest], axis=0, verify_integrity=True)
             history_df.to_parquet("data_api/history.parquet", engine="pyarrow", index=True)
-        except ValueError as ve:
-            logger.error(f"Problem concatenating - likely already added. Not updating history file")
+        except ValueError:
+            logger.error("Problem concatenating - likely already added. Not updating history file")
 
     def get_historic_orders(self, date=None):
         """Return a list of orders for a given date.
@@ -929,7 +926,7 @@ def recent_fills(start_time=None, end_time=None):
     yolo = Yolo(ensure_update=False)
     df = yolo.get_recent_fills(start_time=start_time, end_time=end_time)
     print_full(df)
-    df.to_csv(f"data/yolo_fills_TEST.csv")
+    df.to_csv("data/yolo_fills_TEST.csv")
     yolo.shutdown()
 
 def order_status_by_oid(oid):
@@ -965,7 +962,7 @@ def test_initial_state():
     yolo = Yolo(ensure_update=False)
     initial_state_df = pd.DataFrame.from_dict(yolo.initial_state, orient='index')
     initial_state_df.index.name = "coin"
-    print(f"Initial state")
+    print("Initial state")
     print_full(initial_state_df)
     #initial_state_df.to_csv(f"data/yolo_initial_state_TEST.csv")
 
