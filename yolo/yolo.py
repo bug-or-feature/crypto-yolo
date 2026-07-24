@@ -49,6 +49,9 @@ ROW_MAP = dict(
 BASE = "https://api.robotwealth.com/v1/yolo/"
 MAX_DECIMALS = 6
 POSITION_ROW ="I"
+# number of consecutive batches a coin can require a trade before we treat it
+# as non-converging
+MAX_CONSECUTIVE_ACTIVE_BATCHES = 5
 
 mults = {
     "trade_buffer": 0.1,
@@ -59,6 +62,17 @@ mults = {
 
 logger = logging.getLogger("yolo")
 load_dotenv()
+
+
+class OscillationDetected(Exception):
+    # Raised when a coin has required a trade in too many consecutive batches
+    def __init__(self, coin: str, history: list):
+        self.coin = coin
+        self.history = history
+        super().__init__(
+            f"Oscillation detected for {coin}: traded in {len(history)} "
+            f"consecutive batches (recent sides: {history})"
+        )
 
 
 @dataclass
@@ -115,6 +129,11 @@ class Yolo:
         # remember orders
         self.orders = list()
 
+        # track per-coin trade side and consecutive active-batch counts to
+        # detect non-converging rebalances
+        self.side_history: dict[str, list] = {}
+        self.consecutive_active_batches: dict[str, int] = {}
+
     def shutdown(self):
         self.google_service.close()
         #self.hl_exchange.close()
@@ -147,17 +166,34 @@ class Yolo:
     def update_yth_positions(self):
         logger.info("Updating positions in YTH spreadsheet")
         hl_data = self.get_hl_data()
-        for coin, data in hl_data.items():
-            size = data['szi']
+
+        data = []
+        for coin, coin_data in hl_data.items():
             if coin in ROW_MAP:
                 row_num = ROW_MAP[coin]
-                self.update_sheet_values(f"{POSITION_ROW}{row_num}", [[size]])
+                data.append({
+                    "range": f"{POSITION_ROW}{row_num}",
+                    "values": [[coin_data['szi']]],
+                })
 
-    # def update_yth_positions_new(self):
-    #     logger.info("Updating positions in YTH spreadsheet")
-    #     hl_data = dict(sorted(self.get_hl_data().items()))
-    #     values = [[data['szi']] for data in hl_data.values()]
-    #     self.update_sheet_values("I15:24", values)
+        if not data:
+            return
+
+        try:
+            body = {"valueInputOption": "USER_ENTERED", "data": data}
+            result = (
+                self.sheets.values().batchUpdate(
+                    spreadsheetId=self.ss_id,
+                    body=body,
+                )
+                .execute()
+            )
+            logger.info(
+                f"Updated {len(data)} position cells in one batch: "
+                f"{result.get('totalUpdatedCells')} cells updated."
+            )
+        except HttpError as error:
+            logger.error(f"An error occurred updating positions: {error}")
 
     def update_yth_position_for_coin(self, coin):
         logger.info(f"Updating position for {coin} in YTH spreadsheet")
@@ -231,6 +267,18 @@ class Yolo:
     def is_buy(side: str):
         return side == "B"
 
+    def _mark_coin_converged(self, coin: str):
+        self.consecutive_active_batches[coin] = 0
+
+    def _mark_coin_traded_and_check_oscillation(self, coin: str, side: str):
+        history = self.side_history.setdefault(coin, [])
+        history.append(side)
+
+        count = self.consecutive_active_batches.get(coin, 0) + 1
+        self.consecutive_active_batches[coin] = count
+        if count > MAX_CONSECUTIVE_ACTIVE_BATCHES:
+            raise OscillationDetected(coin, history[-count:])
+
     def create_orders(self, order_map=None, skip=None,
             all_gtc=False):
 
@@ -266,6 +314,7 @@ class Yolo:
                         f"Trade value for {coin} is USD {abs_trade_val} (min 10.0), "
                         f"so skipping")
                     orders.add(coin)
+                    self._mark_coin_converged(coin)
                     continue
 
                 side = self.text_side(instr_data["trade_val"])
@@ -321,6 +370,7 @@ class Yolo:
                         self.set_time_for_order(order, order_status)
                         order.oid = oid
                         self.orders.append(order)
+                        self._mark_coin_traded_and_check_oscillation(coin, side)
                         logger.info(f"Resting order status by oid: {order_status}")
                     if "filled" in status:
                         oid = status["filled"]["oid"]
@@ -330,6 +380,7 @@ class Yolo:
                         self.set_time_for_order(order, order_status)
                         order.oid = oid
                         self.orders.append(order)
+                        self._mark_coin_traded_and_check_oscillation(coin, side)
                         logger.info(f"Filled order status by oid: {order_status}")
                     if "error" in status:
                         if coin in error_map:
@@ -421,12 +472,18 @@ class Yolo:
             # update YTH sheet with new positions
             self.update_yth_positions()
 
+            # give the sheet a moment to recalculate formulas
+            time.sleep(2)
+
             # updating YTH spreadsheet balances
             self.update_yth_balances()
 
             # create orders
             order_map = self.create_orders(order_map, skip=skip, all_gtc=all_gtc)
 
+        except OscillationDetected as e:
+            logger.critical(f"{e}")
+            raise
         except Exception as e:
             logger.error(f"Error creating order batch: {e}")
             traceback.print_stack()
@@ -442,19 +499,34 @@ class Yolo:
 
         logger.info("Done")
 
-    def do_yolo_orders(self, skip=None):
+    def do_yolo_orders(self, skip=None, max_batches=30):
         logger.info("Starting YOLO orders")
 
         count = 0
-        while self.more_trades_to_be_done():
-            do_all_gtc = True if count >= 2 else False
-            self.create_orders_batch(all_gtc=do_all_gtc, skip=skip)
-            count += 1
+        try:
+            while self.more_trades_to_be_done():
+                if count >= max_batches:
+                    logger.critical(
+                        f"Reached max_batches={max_batches} without converging "
+                        f"(more_trades_to_be_done() still True). Aborting instead of "
+                        f"looping indefinitely (see incidents/zec_loop_2026-07-23)."
+                    )
+                    raise RuntimeError(
+                        f"do_yolo_orders exceeded max_batches={max_batches}"
+                    )
+                do_all_gtc = True if count >= 2 else False
+                self.create_orders_batch(all_gtc=do_all_gtc, skip=skip)
+                count += 1
 
-        logger.info("YOLO orders done.")
-        if len(self.orders) > 0:
-            self.report()
-            self.report_stats()
+            logger.info("YOLO orders done.")
+        finally:
+            # write out whatever reports we can
+            if len(self.orders) > 0:
+                try:
+                    self.report()
+                    self.report_stats()
+                except Exception as report_exc:
+                    logger.error(f"Failed to write reports on exit: {report_exc}")
 
     def wait_for_yth_ready(self):
         logger.info("Checking YOLO weights update timestamp")
@@ -561,13 +633,9 @@ class Yolo:
     def report(self, write_csv=True):
         datestamp = datetime.datetime.now().strftime("%Y-%m-%d")
 
-        if len(self.orders) > 0:
-            print("Building orders from internal record")
-            orders_df = self.build_orders_df(self.orders)
-        else:
-            print("Building orders from passed list of oids")
-            order_list = build_order_list_by_id([])
-            orders_df = self.build_orders_df(order_list)
+        print("Getting orders from history")
+        order_list = self.get_historic_orders()
+        orders_df = self.build_orders_df(order_list)
 
         print("\nOrders")
         print_full(orders_df)
@@ -754,6 +822,52 @@ class Yolo:
         except ValueError as ve:
             logger.error(f"Problem concatenating - likely already added. Not updating history file")
 
+    def get_historic_orders(self, date=None):
+        """Return a list of orders for a given date.
+        Args:
+            date: A datetime.date, datetime.datetime, or "%Y-%m-%d" string.
+                Defaults to today.
+        """
+        if date is None:
+            target_date = datetime.datetime.now().date()
+        elif isinstance(date, str):
+            target_date = datetime.datetime.strptime(date, "%Y-%m-%d").date()
+        elif isinstance(date, datetime.datetime):
+            target_date = date.date()
+        else:
+            target_date = date
+
+        historic_orders = self.hl_info.historical_orders(self.hl_address)
+
+        # oids = [
+        #     entry["order"]["oid"]
+        #     for entry in historic_orders
+        #     if datetime.datetime.fromtimestamp(
+        #         entry["order"]["timestamp"] / 1000).date() == target_date
+        # ]
+
+        orders_for_date = [
+            entry["order"]
+            for entry in historic_orders
+            if datetime.datetime.fromtimestamp(
+                entry["order"]["timestamp"] / 1000).date() == target_date
+        ]
+
+        orders = []
+        for order_obj in orders_for_date:
+            order = Order(
+                oid=int(order_obj['oid']),
+                coin=order_obj['coin'],
+                side=order_obj['side'],
+                #size=order_obj['sz'],
+                size=order_obj['origSz'],
+                limit_price=order_obj['limitPx'],
+                tif=order_obj['tif'],
+                time=datetime.datetime.fromtimestamp(order_obj['timestamp'] / 1000),
+            )
+            orders.append(order)
+
+        return orders
 
 def print_full(x):
     pd.set_option("display.max_rows", None)
@@ -935,61 +1049,43 @@ def update_yolo_history():
     yolo = Yolo(perform_init=False)
     yolo.update_history()
 
-def get_historic(date=None):
-    """Return the oids of historic orders placed on a given date.
-
-    Args:
-        date: A datetime.date, datetime.datetime, or "%Y-%m-%d" string.
-            Defaults to today.
-    """
-    if date is None:
-        target_date = datetime.datetime.now().date()
-    elif isinstance(date, str):
-        target_date = datetime.datetime.strptime(date, "%Y-%m-%d").date()
-    elif isinstance(date, datetime.datetime):
-        target_date = date.date()
-    else:
-        target_date = date
-
+def get_historic():
     yolo = Yolo(ensure_update=False)
-    historic_orders = yolo.hl_info.historical_orders(yolo.hl_address)
+    historic_orders = yolo.get_historic_orders()
+    print(historic_orders)
 
-    oids = [
-        entry["order"]["oid"]
-        for entry in historic_orders
-        if datetime.datetime.fromtimestamp(entry["order"]["timestamp"] / 1000).date() == target_date
-    ]
 
-    return oids
+def read_spreadsheet():
+    yolo = Yolo(ensure_update=False)
 
 
 if __name__ == "__main__":
-    #manual_order(coin="BTC", size=0.0019, side="B")
-    #manual_order(coin="ADA", size=55.0, side="B", tif="Gtc")
+    # manual_order(coin="BTC", size=0.0019, side="B")
+    # manual_order(coin="ADA", size=55.0, side="B", tif="Gtc")
     # update_sheet_positions()
-    #update_sheet_position_for_coin("SOL")
+    # update_sheet_position_for_coin("SOL")
     # do_balances()
     do_yolo()
-    #do_reports()
+    # do_reports()
     # do_report_stats()
-    #do_report_stats(datestamp=datetime.datetime(2026, 1, 15).strftime("%Y-%m-%d"))
-    #recent_fills()
+    # do_report_stats(datestamp=datetime.datetime(2026, 1, 15).strftime("%Y-%m-%d"))
+    # recent_fills()
     # recent_fills(
     #     start_time=datetime.datetime(2026, 1, 15, hour=9),
     #     end_time=datetime.datetime(2026, 1, 15, hour=12)
     # )
-    #test_build_df_from_orders()
-    #pre_report()
-    #test_report_stats()
-    #test_initial_state()
-    #test_build_df_from_orders()
+    # test_build_df_from_orders()
+    # pre_report()
+    # test_report_stats()
+    # test_initial_state()
+    # test_build_df_from_orders()
     # order_status_by_oid(238394154478)
-    #build_order_list_by_id([256653814187])
-    #check_weights_df()
-    #check_weights_df(hl_balance=5000.00)
-    #save_api_files()
-    #write_yolo_history()
-    #read_yolo_history()
-    #update_yolo_history()
-    #check_historical_date()
-    # get_historic("2026-07-23")
+    # build_order_list_by_id([256653814187])
+    # check_weights_df()
+    # check_weights_df(hl_balance=5000.00)
+    # save_api_files()
+    # write_yolo_history()
+    # read_yolo_history()
+    # update_yolo_history()
+    # check_historical_date()
+    # get_historic()
