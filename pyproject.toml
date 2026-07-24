@@ -23,3 +23,8 @@ dependencies = [
 yolo-run = "yolo.yolo:do_yolo"
 yolo-pos = "yolo.yolo:update_sheet_positions"
 yolo-test = "yolo.yolo:test_combine"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+]
