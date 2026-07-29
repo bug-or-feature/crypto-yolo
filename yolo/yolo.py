@@ -1,4 +1,3 @@
-import datetime
 import json
 import logging
 import os
@@ -6,6 +5,7 @@ import sys
 import time
 import traceback
 from dataclasses import asdict, dataclass
+from datetime import datetime
 
 import numpy as np
 import pandas as pd
@@ -19,7 +19,7 @@ from yolo.hl_utils import setup_hl
 
 LOG_DIR = "/Users/ageach/Documents/logs/yolo"
 
-now = datetime.datetime.now(datetime.UTC)
+now = datetime.now(datetime.UTC)
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s %(message)s",
@@ -80,7 +80,7 @@ class Order:
     limit_price: float = 0.0
     tif: str = "Alo"
     oid: str | None = None
-    time: datetime = None
+    time: datetime | None = None
     status: str | None = None
 
 
@@ -118,7 +118,7 @@ class Yolo:
 
             # write out initial state of spreadsheet
             # TODO check initial state to make sure its not all zeros
-            datestamp = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%d")
+            datestamp = datetime.now(datetime.UTC).strftime("%Y-%m-%d")
             initial_state_df = pd.DataFrame.from_dict(
                 self.get_yth_data(), orient="index"
             )
@@ -418,12 +418,12 @@ class Yolo:
         try:
             ts_raw = order_status["order"]["statusTimestamp"]
             logger.info(f"Attempting to create timestamp from {ts_raw}")
-            order.time = datetime.datetime.fromtimestamp(
+            order.time = datetime.fromtimestamp(
                 order_status["order"]["statusTimestamp"] / 1000, datetime.UTC
             )
         except Exception as e:
             logger.error(f"Error setting time for order: {e}, trying manually")
-            order.time = datetime.datetime.now(datetime.UTC)
+            order.time = datetime.now(datetime.UTC)
 
     def do_manual_order(self, coin="BTC", raw_size=0.0, side="B", tif="Alo"):
 
@@ -559,7 +559,7 @@ class Yolo:
 
     def waiting_for_api(self):
         last_refresh = self.get_api_last_refresh()
-        now = datetime.datetime.now(datetime.UTC)
+        now = datetime.now(datetime.UTC)
         return last_refresh.date() != now.date()
 
     def get_api_last_refresh(self):
@@ -569,14 +569,14 @@ class Yolo:
             .execute()
         )
         rwapi_values = rwapi.get("values", [])
-        last_refresh = datetime.datetime.strptime(
+        last_refresh = datetime.strptime(
             rwapi_values[0][0], "%Y-%m-%d"
         ).astimezone(datetime.UTC)
         return last_refresh
 
     def get_recent_fills(self, start_time=None, end_time=None):
         if start_time is None:
-            start_time = datetime.datetime.now(tz=datetime.UTC).replace(
+            start_time = datetime.now(tz=datetime.UTC).replace(
                 hour=9, minute=0, second=0, microsecond=0
             )
 
@@ -660,7 +660,7 @@ class Yolo:
         return orders_df
 
     def report(self, write_csv=True):
-        datestamp = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%d")
+        datestamp = datetime.now(datetime.UTC).strftime("%Y-%m-%d")
 
         print("Getting orders from history")
         order_list = self.get_historic_orders()
@@ -680,7 +680,7 @@ class Yolo:
     def report_stats(self, datestamp=None, write_csv=True):
 
         if datestamp is None:
-            datestamp = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%d")
+            datestamp = datetime.now(datetime.UTC).strftime("%Y-%m-%d")
 
         is_df = pd.read_csv(
             f"data/yolo_initial_state_{datestamp}.csv", index_col="coin"
@@ -741,7 +741,7 @@ class Yolo:
         history_df = pd.read_parquet("data_api/history.parquet", engine="pyarrow")
         # filter by date
         if date is None:
-            date = datetime.datetime.now(datetime.UTC)
+            date = datetime.now(datetime.UTC)
             date = date.replace(hour=0, minute=0, second=0, microsecond=0)
         weights_df = history_df.loc[date.strftime("%Y-%m-%d") :]
         weights_df = weights_df.droplevel(level=0)
@@ -856,7 +856,7 @@ class Yolo:
         return weights_df
 
     def save_api_data(self, endpoint):
-        datestamp = datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%d")
+        datestamp = datetime.now(datetime.UTC).strftime("%Y-%m-%d")
         url = f"{BASE}{endpoint}?api_key={os.environ['RW_API_KEY']}&days=1"
         resp = self._session.get(url)
         json_dict = json.loads(resp.text)
@@ -909,16 +909,16 @@ class Yolo:
     def get_historic_orders(self, date=None):
         """Return a list of orders for a given date.
         Args:
-            date: A datetime.date, datetime.datetime, or "%Y-%m-%d" string.
+            date: A datetime.date, datetime, or "%Y-%m-%d" string.
                 Defaults to today.
         """
         if date is None:
-            target_date = datetime.datetime.now(datetime.UTC).date()
+            target_date = datetime.now(datetime.UTC).date()
         elif isinstance(date, str):
-            target_date = datetime.datetime.strptime(date, "%Y-%m-%d").astimezone(
+            target_date = datetime.strptime(date, "%Y-%m-%d").astimezone(
                 datetime.UTC
             )
-        elif isinstance(date, datetime.datetime):
+        elif isinstance(date, datetime):
             target_date = date.date()
         else:
             target_date = date
@@ -928,14 +928,14 @@ class Yolo:
         # oids = [
         #     entry["order"]["oid"]
         #     for entry in historic_orders
-        #     if datetime.datetime.fromtimestamp(
+        #     if datetime.fromtimestamp(
         #         entry["order"]["timestamp"] / 1000).date() == target_date
         # ]
 
         orders_for_date = [
             entry
             for entry in historic_orders
-            if datetime.datetime.fromtimestamp(
+            if datetime.fromtimestamp(
                 entry["order"]["timestamp"] / 1000, datetime.UTC
             ).date()
             == target_date
@@ -951,7 +951,7 @@ class Yolo:
                 # size=order_obj['origSz'],
                 limit_price=order_obj["order"]["limitPx"],
                 tif=order_obj["order"]["tif"],
-                time=datetime.datetime.fromtimestamp(
+                time=datetime.fromtimestamp(
                     order_obj["order"]["timestamp"] / 1000, datetime.UTC
                 ),
                 status=order_obj["status"],
@@ -1012,7 +1012,8 @@ def direction_category(value):
 
 
 def do_yolo():
-    yolo = Yolo(ensure_update=True)
+    #yolo = Yolo()
+    yolo = Yolo(ensure_update=False)
     yolo.do_yolo_orders()
     # yolo.do_yolo_orders(skip=["DOGE"])
     # yolo.do_yolo_orders(skip=["ADA","AVAX", "BNB", "BTC", "DOGE", "ETH", "LINK", "SOL", "TRX", "XRP"])
@@ -1083,27 +1084,27 @@ def test_initial_state():
     # initial_state_df.to_csv(f"data/yolo_initial_state_TEST.csv")
 
 
-def build_order_list_by_id(id_list: list[int]):
-    yolo = Yolo(ensure_update=False)
-    orders = []
-    for oid in id_list:
-        order_resp = yolo.hl_info.query_order_by_oid(yolo.hl_address, oid)
-        order_obj = order_resp["order"]["order"]
-        # order = Order(**order_obj)
-        order = Order(
-            oid=int(oid),
-            coin=order_obj["coin"],
-            side=order_obj["side"],
-            size=order_obj["sz"],
-            limit_price=order_obj["limitPx"],
-            tif=order_obj["tif"],
-            time=datetime.datetime.fromtimestamp(
-                order_obj["timestamp"] / 1000, datetime.UTC
-            ),
-        )
-        orders.append(order)
-    print(f"Orders by ID: {orders}")
-    return orders
+# def build_order_list_by_id(id_list: list[int]):
+#     yolo = Yolo(ensure_update=False)
+#     orders = []
+#     for oid in id_list:
+#         order_resp = yolo.hl_info.query_order_by_oid(yolo.hl_address, oid)
+#         order_obj = order_resp["order"]["order"]
+#         # order = Order(**order_obj)
+#         order = Order(
+#             oid=oid,
+#             coin=order_obj["coin"],
+#             side=order_obj["side"],
+#             size=order_obj["sz"],
+#             limit_price=order_obj["limitPx"],
+#             tif=order_obj["tif"],
+#             time=datetime.fromtimestamp(
+#                 order_obj["timestamp"] / 1000, datetime.UTC
+#             ),
+#         )
+#         orders.append(order)
+#     print(f"Orders by ID: {orders}")
+#     return orders
 
 
 def save_api_files():
@@ -1191,11 +1192,11 @@ if __name__ == "__main__":
     do_yolo()
     # do_reports()
     # do_report_stats()
-    # do_report_stats(datestamp=datetime.datetime(2026, 1, 15).strftime("%Y-%m-%d"))
+    # do_report_stats(datestamp=datetime(2026, 1, 15).strftime("%Y-%m-%d"))
     # recent_fills()
     # recent_fills(
-    #     start_time=datetime.datetime(2026, 1, 15, hour=9),
-    #     end_time=datetime.datetime(2026, 1, 15, hour=12)
+    #     start_time=datetime(2026, 1, 15, hour=9),
+    #     end_time=datetime(2026, 1, 15, hour=12)
     # )
     # test_build_df_from_orders()
     # pre_report()
