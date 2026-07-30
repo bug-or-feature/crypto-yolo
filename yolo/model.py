@@ -1,34 +1,20 @@
 import json
-import logging
 import os
-import sys
 import time
 import traceback
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 
 import numpy as np
 import pandas as pd
 import requests
-from dotenv import load_dotenv
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
+from yolo import logger
 from yolo.hl_utils import setup_hl
-
-LOG_DIR = "/Users/ageach/Documents/logs/yolo"
-
-now = datetime.now(datetime.UTC)
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-    handlers=[
-        logging.FileHandler(f"{LOG_DIR}/yolo_{now.strftime('%Y-%m-%d')}.log"),
-        logging.StreamHandler(sys.stdout),
-    ],
-)
+from yolo.util import print_full
 
 ROW_MAP = {
     "ADA": 15,
@@ -43,13 +29,6 @@ ROW_MAP = {
     "ZEC": 24,
 }
 
-BASE = "https://api.robotwealth.com/v1/yolo/"
-MAX_DECIMALS = 6
-POSITION_ROW = "I"
-# number of consecutive batches a coin can require a trade before we treat it
-# as non-converging
-MAX_CONSECUTIVE_ACTIVE_BATCHES = 5
-
 mults = {
     "trade_buffer": 0.1,
     "momentum_multiplier": 1.10,
@@ -57,9 +36,20 @@ mults = {
     "carry_multiplier": 0.80,
 }
 
-logger = logging.getLogger("yolo")
-load_dotenv()
+BASE = "https://api.robotwealth.com/v1/yolo/"
+MAX_DECIMALS = 6
+POSITION_ROW = "I"
+# number of consecutive batches a coin can require a trade before we treat it
+# as non-converging
+MAX_CONSECUTIVE_ACTIVE_BATCHES = 5
 
+def direction_category(value):
+    if value > 0.0:
+        return "B"
+    elif value < 0.0:
+        return "A"
+    else:
+        return ""
 
 class OscillationDetected(Exception):
     # Raised when a coin has required a trade in too many consecutive batches
@@ -118,7 +108,7 @@ class Yolo:
 
             # write out initial state of spreadsheet
             # TODO check initial state to make sure its not all zeros
-            datestamp = datetime.now(datetime.UTC).strftime("%Y-%m-%d")
+            datestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
             initial_state_df = pd.DataFrame.from_dict(
                 self.get_yth_data(), orient="index"
             )
@@ -419,11 +409,11 @@ class Yolo:
             ts_raw = order_status["order"]["statusTimestamp"]
             logger.info(f"Attempting to create timestamp from {ts_raw}")
             order.time = datetime.fromtimestamp(
-                order_status["order"]["statusTimestamp"] / 1000, datetime.UTC
+                order_status["order"]["statusTimestamp"] / 1000, timezone.utc
             )
         except Exception as e:
             logger.error(f"Error setting time for order: {e}, trying manually")
-            order.time = datetime.now(datetime.UTC)
+            order.time = datetime.now(timezone.utc)
 
     def do_manual_order(self, coin="BTC", raw_size=0.0, side="B", tif="Alo"):
 
@@ -559,7 +549,7 @@ class Yolo:
 
     def waiting_for_api(self):
         last_refresh = self.get_api_last_refresh()
-        now = datetime.now(datetime.UTC)
+        now = datetime.now(timezone.utc)
         return last_refresh.date() != now.date()
 
     def get_api_last_refresh(self):
@@ -571,12 +561,12 @@ class Yolo:
         rwapi_values = rwapi.get("values", [])
         last_refresh = datetime.strptime(
             rwapi_values[0][0], "%Y-%m-%d"
-        ).astimezone(datetime.UTC)
+        ).astimezone(timezone.utc)
         return last_refresh
 
     def get_recent_fills(self, start_time=None, end_time=None):
         if start_time is None:
-            start_time = datetime.now(tz=datetime.UTC).replace(
+            start_time = datetime.now(tz=timezone.utc).replace(
                 hour=9, minute=0, second=0, microsecond=0
             )
 
@@ -660,7 +650,7 @@ class Yolo:
         return orders_df
 
     def report(self, write_csv=True):
-        datestamp = datetime.now(datetime.UTC).strftime("%Y-%m-%d")
+        datestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
         print("Getting orders from history")
         order_list = self.get_historic_orders()
@@ -680,7 +670,7 @@ class Yolo:
     def report_stats(self, datestamp=None, write_csv=True):
 
         if datestamp is None:
-            datestamp = datetime.now(datetime.UTC).strftime("%Y-%m-%d")
+            datestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
         is_df = pd.read_csv(
             f"data/yolo_initial_state_{datestamp}.csv", index_col="coin"
@@ -741,7 +731,7 @@ class Yolo:
         history_df = pd.read_parquet("data_api/history.parquet", engine="pyarrow")
         # filter by date
         if date is None:
-            date = datetime.now(datetime.UTC)
+            date = datetime.now(timezone.utc)
             date = date.replace(hour=0, minute=0, second=0, microsecond=0)
         weights_df = history_df.loc[date.strftime("%Y-%m-%d") :]
         weights_df = weights_df.droplevel(level=0)
@@ -856,7 +846,7 @@ class Yolo:
         return weights_df
 
     def save_api_data(self, endpoint):
-        datestamp = datetime.now(datetime.UTC).strftime("%Y-%m-%d")
+        datestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         url = f"{BASE}{endpoint}?api_key={os.environ['RW_API_KEY']}&days=1"
         resp = self._session.get(url)
         json_dict = json.loads(resp.text)
@@ -913,10 +903,10 @@ class Yolo:
                 Defaults to today.
         """
         if date is None:
-            target_date = datetime.now(datetime.UTC).date()
+            target_date = datetime.now(timezone.utc).date()
         elif isinstance(date, str):
             target_date = datetime.strptime(date, "%Y-%m-%d").astimezone(
-                datetime.UTC
+                timezone.utc
             )
         elif isinstance(date, datetime):
             target_date = date.date()
@@ -936,7 +926,7 @@ class Yolo:
             entry
             for entry in historic_orders
             if datetime.fromtimestamp(
-                entry["order"]["timestamp"] / 1000, datetime.UTC
+                entry["order"]["timestamp"] / 1000, timezone.utc
             ).date()
             == target_date
         ]
@@ -944,7 +934,7 @@ class Yolo:
         orders = []
         for order_obj in orders_for_date:
             order = Order(
-                oid=int(order_obj["order"]["oid"]),
+                oid=order_obj["order"]["oid"],
                 coin=order_obj["order"]["coin"],
                 side=order_obj["order"]["side"],
                 size=order_obj["order"]["sz"],
@@ -952,7 +942,7 @@ class Yolo:
                 limit_price=order_obj["order"]["limitPx"],
                 tif=order_obj["order"]["tif"],
                 time=datetime.fromtimestamp(
-                    order_obj["order"]["timestamp"] / 1000, datetime.UTC
+                    order_obj["order"]["timestamp"] / 1000, timezone.utc
                 ),
                 status=order_obj["status"],
             )
@@ -960,256 +950,3 @@ class Yolo:
                 orders.append(order)
 
         return orders
-
-
-def print_full(x):
-    pd.set_option("display.max_rows", None)
-    pd.set_option("display.max_columns", None)
-    pd.set_option("display.width", 2000)
-    pd.set_option("display.max_colwidth", None)
-    logger.info(f"\n{x}")
-    pd.reset_option("display.max_rows")
-    pd.reset_option("display.max_columns")
-    pd.reset_option("display.width")
-    pd.reset_option("display.float_format")
-    pd.reset_option("display.max_colwidth")
-
-
-def manual_order(coin="BTC", size=0.0001, side="B", tif="Alo"):
-    yolo = Yolo()
-    yolo.do_manual_order(coin=coin, raw_size=size, side=side, tif=tif)
-
-
-def update_sheet_positions():
-    yolo = Yolo()
-    yolo.update_yth_balances()
-    yolo.update_yth_positions()
-
-
-def update_sheet_position_for_coin(coin):
-    yolo = Yolo(ensure_update=False)
-    yolo.update_yth_position_for_coin(coin)
-
-
-def pre_report():
-    yolo = Yolo(ensure_update=False)
-    df = pd.DataFrame.from_dict(yolo.get_yth_data(), orient="index")
-    # df["side"] = df.where(df['trade'] < 0.0, 'B', 'A')
-    df["side"] = df["trade"].map(direction_category)
-    df["trade"] = abs(df["trade"])
-    df["trade_val"] = abs(df["trade_val"])
-    print_full(df)
-    yolo.shutdown()
-
-
-def direction_category(value):
-    if value > 0.0:
-        return "B"
-    elif value < 0.0:
-        return "A"
-    else:
-        return ""
-
-
-def do_yolo():
-    #yolo = Yolo()
-    yolo = Yolo(ensure_update=False)
-    yolo.do_yolo_orders()
-    # yolo.do_yolo_orders(skip=["DOGE"])
-    # yolo.do_yolo_orders(skip=["ADA","AVAX", "BNB", "BTC", "DOGE", "ETH", "LINK", "SOL", "TRX", "XRP"])
-    yolo.shutdown()
-
-
-def do_balances():
-    yolo = Yolo()
-    yolo.shutdown()
-
-
-def recent_fills(start_time=None, end_time=None):
-    yolo = Yolo(ensure_update=False)
-    df = yolo.get_recent_fills(start_time=start_time, end_time=end_time)
-    print_full(df)
-    df.to_csv("data/yolo_fills_TEST.csv")
-    yolo.shutdown()
-
-
-def order_status_by_oid(oid):
-    yolo = Yolo(ensure_update=False)
-    order_status = yolo.hl_info.query_order_by_oid(yolo.hl_address, oid)
-    logger.info(f"order_status for {oid}: {order_status}")
-    yolo.shutdown()
-
-
-def test_build_df_from_orders():
-    yolo = Yolo(ensure_update=False)
-    orders = []
-    orders.append(
-        Order(coin="ADA", side="B", size=88.0, limit_price=0.66854, tif="Alo", oid="1")
-    )
-    orders.append(
-        Order(coin="AVAX", size=2.57, side="A", limit_price=20.718, tif="Alo", oid="2")
-    )
-    orders.append(
-        Order(coin="BNB", size=0.086, side="A", limit_price=1118.7, tif="Alo", oid="3")
-    )
-    orders.append(
-        Order(
-            coin="BTC", size=0.0034, side="B", limit_price=110850.0, tif="Alo", oid="4"
-        )
-    )
-    df = yolo.build_orders_df(orders)
-    print_full(df)
-    # df.to_csv(f"data/yolo_orders_TEST.csv")
-
-
-def do_reports():
-    yolo = Yolo(ensure_update=False)
-    yolo.report(write_csv=True)
-    yolo.shutdown()
-
-
-def do_report_stats(datestamp=None):
-    yolo = Yolo(ensure_update=False)
-    yolo.report_stats(datestamp=datestamp, write_csv=True)
-    yolo.shutdown()
-    yolo.shutdown()
-
-
-def test_initial_state():
-    yolo = Yolo(ensure_update=False)
-    initial_state_df = pd.DataFrame.from_dict(yolo.initial_state, orient="index")
-    initial_state_df.index.name = "coin"
-    print("Initial state")
-    print_full(initial_state_df)
-    # initial_state_df.to_csv(f"data/yolo_initial_state_TEST.csv")
-
-
-# def build_order_list_by_id(id_list: list[int]):
-#     yolo = Yolo(ensure_update=False)
-#     orders = []
-#     for oid in id_list:
-#         order_resp = yolo.hl_info.query_order_by_oid(yolo.hl_address, oid)
-#         order_obj = order_resp["order"]["order"]
-#         # order = Order(**order_obj)
-#         order = Order(
-#             oid=oid,
-#             coin=order_obj["coin"],
-#             side=order_obj["side"],
-#             size=order_obj["sz"],
-#             limit_price=order_obj["limitPx"],
-#             tif=order_obj["tif"],
-#             time=datetime.fromtimestamp(
-#                 order_obj["timestamp"] / 1000, datetime.UTC
-#             ),
-#         )
-#         orders.append(order)
-#     print(f"Orders by ID: {orders}")
-#     return orders
-
-
-def save_api_files():
-    yolo = Yolo(perform_init=False)
-    yolo.save_api_data("weights")
-    yolo.save_api_data("volatilities")
-    yolo.save_api_data("historical")
-
-
-def check_historical_date():
-    yolo = Yolo(perform_init=False)
-    hist = yolo.save_api_data("historical")
-    print(hist["data"][0]["date"])
-
-
-def check_weights_df(hl_balance: float | None = None):
-    yolo = Yolo(ensure_update=False)
-    # yolo = Yolo(perform_init=False)
-    yolo.build_weights_df(hl_balance=hl_balance)
-
-
-def write_yolo_history():
-    history = {}
-    with open("data_api/historical_2026-02-14.json") as file:
-        history = json.load(file)
-    history_df = pd.DataFrame.from_dict(history)
-    history_df.set_index(["date", "ticker"], inplace=True)
-    history_df.rename(
-        columns={
-            "arrival_price": "price",
-            "carry_megafactor": "carry",
-            "combo_weight": "combo",
-            "ewma_volatility": "vol",
-            "momentum_megafactor": "momentum",
-            "trend_megafactor": "trend",
-        },
-        inplace=True,
-    )
-    history_df = history_df.round(
-        {
-            "price": 2,
-            "momentum": 3,
-            "trend": 3,
-            "carry": 3,
-            "combo": 3,
-            "vol": 3,
-        }
-    )
-    history_df = history_df.loc[
-        :, ["price", "momentum", "trend", "carry", "vol", "combo"]
-    ]
-    history_df = history_df.sort_values(["date", "ticker"])
-    history_df.to_parquet("data_api/history.parquet", engine="pyarrow", index=True)
-    # print_full(history_df.head(20))
-    # print_full(history_df.tail(20))
-
-
-def read_yolo_history():
-    history_df = pd.read_parquet("data_api/history.parquet", engine="pyarrow")
-    print_full(history_df.head(20))
-    print_full(history_df.tail(20))
-
-
-def update_yolo_history():
-    yolo = Yolo(perform_init=False)
-    yolo.update_history()
-
-
-def get_historic():
-    yolo = Yolo(ensure_update=False)
-    historic_orders = yolo.get_historic_orders()
-    print(historic_orders)
-
-
-# def read_spreadsheet():
-#     yolo = Yolo(ensure_update=False)
-
-
-if __name__ == "__main__":
-    # manual_order(coin="BTC", size=0.0019, side="B")
-    # manual_order(coin="ADA", size=55.0, side="B", tif="Gtc")
-    # update_sheet_positions()
-    # update_sheet_position_for_coin("SOL")
-    # do_balances()
-    do_yolo()
-    # do_reports()
-    # do_report_stats()
-    # do_report_stats(datestamp=datetime(2026, 1, 15).strftime("%Y-%m-%d"))
-    # recent_fills()
-    # recent_fills(
-    #     start_time=datetime(2026, 1, 15, hour=9),
-    #     end_time=datetime(2026, 1, 15, hour=12)
-    # )
-    # test_build_df_from_orders()
-    # pre_report()
-    # test_report_stats()
-    # test_initial_state()
-    # test_build_df_from_orders()
-    # order_status_by_oid(238394154478)
-    # build_order_list_by_id([256653814187])
-    # check_weights_df()
-    # check_weights_df(hl_balance=5000.00)
-    # save_api_files()
-    # write_yolo_history()
-    # read_yolo_history()
-    # update_yolo_history()
-    # check_historical_date()
-    # get_historic()
