@@ -82,21 +82,13 @@ def order_status_by_oid(oid):
 
 def test_build_df_from_orders():
     yolo = Yolo(ensure_update=False)
-    orders = []
-    orders.append(
-        Order(coin="ADA", side="B", size=88.0, limit_price=0.66854, tif="Alo", oid="1")
-    )
-    orders.append(
-        Order(coin="AVAX", size=2.57, side="A", limit_price=20.718, tif="Alo", oid="2")
-    )
-    orders.append(
-        Order(coin="BNB", size=0.086, side="A", limit_price=1118.7, tif="Alo", oid="3")
-    )
-    orders.append(
+    orders = [
+        Order(coin="ADA", side="B", size=88.0, limit_price=0.66854, tif="Alo", oid="1"),
+        Order(coin="AVAX", size=2.57, side="A", limit_price=20.718, tif="Alo", oid="2"),
+        Order(coin="BNB", size=0.086, side="A", limit_price=1118.7, tif="Alo", oid="3"),
         Order(
             coin="BTC", size=0.0034, side="B", limit_price=110850.0, tif="Alo", oid="4"
-        )
-    )
+        )]
     df = yolo.build_orders_df(orders)
     print_full(df)
     # df.to_csv(f"data/yolo_orders_TEST.csv")
@@ -113,15 +105,6 @@ def do_report_stats(datestamp=None):
     yolo.report_stats(datestamp=datestamp, write_csv=True)
     yolo.shutdown()
     yolo.shutdown()
-
-
-def test_initial_state():
-    yolo = Yolo(ensure_update=False)
-    initial_state_df = pd.DataFrame.from_dict(yolo.initial_state, orient="index")
-    initial_state_df.index.name = "coin"
-    print("Initial state")
-    print_full(initial_state_df)
-    # initial_state_df.to_csv(f"data/yolo_initial_state_TEST.csv")
 
 
 # def build_order_list_by_id(id_list: list[int]):
