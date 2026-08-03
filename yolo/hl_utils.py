@@ -21,6 +21,7 @@ logger = logging.getLogger("hl_utils")
 
 USE_TESTNET = False
 
+
 # from https://github.com/hyperliquid-dex/hyperliquid-python-sdk/blob/master/examples/example_utils.py
 def setup_hl(skip_ws=False, perp_dexs=None):
     pk_var = "HYPERLIQUID_TESTNET_PK" if USE_TESTNET else "HYPERLIQUID_PK"
@@ -41,8 +42,13 @@ def setup_hl(skip_ws=False, perp_dexs=None):
     user_state = info.user_state(address)
     spot_user_state = info.spot_user_state(address)
     margin_summary = user_state["marginSummary"]
-    if float(margin_summary["accountValue"]) == 0 and len(spot_user_state["balances"]) == 0:
-        logger.info("Not running the example because the provided account has no equity")
+    if (
+        float(margin_summary["accountValue"]) == 0
+        and len(spot_user_state["balances"]) == 0
+    ):
+        logger.info(
+            "Not running the example because the provided account has no equity"
+        )
         url = info.base_url.split(".", 1)[1]
         error_string = f"No accountValue:\nIf you think this is a mistake, make sure that {address} has a balance on {url}.\nIf address shown is your API wallet address, update the config to specify the address of your account, not the address of the API wallet."
         raise Exception(error_string)
@@ -57,9 +63,8 @@ def check_setup():
     print(f"{hl_exchange=}")
 
     user_state = hl_info.user_state(hl_address)
-    balance = round(float(user_state['marginSummary']['accountValue']), 2)
+    balance = round(float(user_state["marginSummary"]["accountValue"]), 2)
     print(balance)
-
 
 
 if __name__ == "__main__":

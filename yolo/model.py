@@ -43,6 +43,7 @@ POSITION_ROW = "I"
 # before we treat it as oscillating
 MAX_SIDE_REVERSALS = 3
 
+
 def direction_category(value):
     if value > 0.0:
         return "B"
@@ -50,6 +51,7 @@ def direction_category(value):
         return "A"
     else:
         return ""
+
 
 class OscillationDetected(Exception):
     # Raised when a coin's trade side has reversed too many times
@@ -565,9 +567,9 @@ class Yolo:
             .execute()
         )
         rwapi_values = rwapi.get("values", [])
-        last_refresh = datetime.strptime(
-            rwapi_values[0][0], "%Y-%m-%d"
-        ).astimezone(timezone.utc)
+        last_refresh = datetime.strptime(rwapi_values[0][0], "%Y-%m-%d").replace(
+            tzinfo=timezone.utc
+        )
         return last_refresh
 
     def get_recent_fills(self, start_time=None, end_time=None):
@@ -911,9 +913,7 @@ class Yolo:
         if date is None:
             target_date = datetime.now(timezone.utc).date()
         elif isinstance(date, str):
-            target_date = datetime.strptime(date, "%Y-%m-%d").astimezone(
-                timezone.utc
-            )
+            target_date = datetime.strptime(date, "%Y-%m-%d").date()
         elif isinstance(date, datetime):
             target_date = date.date()
         else:

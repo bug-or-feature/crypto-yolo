@@ -13,7 +13,6 @@ An automated trading bot that runs the "YOLO" strategy on Hyperliquid (a perps D
 - Console scripts (defined in `pyproject.toml`, installed into `.venv/bin`):
   - `yolo-run` → `yolo.cli:do_yolo` — runs a full rebalance cycle (main entry point).
   - `yolo-pos` → `yolo.cli:update_sheet_positions` — pushes current HL positions/balances to the sheet.
-- There is no test suite and no lint/format config in the repo. Don't assume `pytest`/`ruff` are set up.
 - Most one-off operations (manual orders, reports, history maintenance) are exposed as plain functions in `yolo/cli.py` and invoked by uncommenting a line in the `if __name__ == "__main__":` block at the bottom of that file, e.g. `manual_order()`, `do_reports()`, `recent_fills()`, `update_yolo_history()`.
 
 ## Configuration / secrets
@@ -54,5 +53,9 @@ these files can be used to track problems and chase bugs. If the application cra
 ## Known open issues (`notes/todo.txt`)
 
 - Fix a crash from 2025-11-17.
-- Update sheet positions in one transaction instead of one write per coin.
 - Handle the case where the desired trade is above the $10 minimum but rounds to a zero size, producing a repeating no-op loop (related: `incidents/zec_loop_2026-07-23`).
+
+## Style
+- lint new code with ruff check - `uvx ruff check --output-format=concise`
+- format code with ruff check - `uvx ruff format`
+- keep code comments short and concise, no need to over explain every single line

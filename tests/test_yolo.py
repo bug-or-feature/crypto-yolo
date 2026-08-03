@@ -2,8 +2,8 @@ import pytest
 
 from yolo.model import MAX_SIDE_REVERSALS, OscillationDetected, Yolo, direction_category
 
-class TestYolo:
 
+class TestYolo:
     def test_direction_category(self):
         assert direction_category(2.1) == "B"
         assert direction_category(-0.001) == "A"
@@ -53,4 +53,3 @@ class TestYolo:
         for side in ["A", "B"]:
             yolo._mark_coin_traded_and_check_oscillation("SOL", side)
         assert yolo.reversal_counts["SOL"] == 1
-

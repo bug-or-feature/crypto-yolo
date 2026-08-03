@@ -25,15 +25,17 @@ logging.basicConfig(
 
 load_dotenv()
 
+
 def manual_order(coin="BTC", size=0.0001, side="B", tif="Alo"):
     yolo = Yolo()
     yolo.do_manual_order(coin=coin, raw_size=size, side=side, tif=tif)
 
 
-def update_sheet_positions():
+def update_only():
     yolo = Yolo()
     yolo.update_yth_balances()
     yolo.update_yth_positions()
+    yolo.shutdown()
 
 
 def update_sheet_position_for_coin(coin):
@@ -51,17 +53,13 @@ def pre_report():
     print_full(df)
     yolo.shutdown()
 
+
 def do_yolo():
-    #yolo = Yolo()
-    yolo = Yolo(ensure_update=False)
+    yolo = Yolo()
+    # yolo = Yolo(ensure_update=False)
     yolo.do_yolo_orders()
     # yolo.do_yolo_orders(skip=["DOGE"])
     # yolo.do_yolo_orders(skip=["ADA","AVAX", "BNB", "BTC", "DOGE", "ETH", "LINK", "SOL", "TRX", "XRP"])
-    yolo.shutdown()
-
-
-def do_balances():
-    yolo = Yolo()
     yolo.shutdown()
 
 
@@ -88,7 +86,8 @@ def test_build_df_from_orders():
         Order(coin="BNB", size=0.086, side="A", limit_price=1118.7, tif="Alo", oid="3"),
         Order(
             coin="BTC", size=0.0034, side="B", limit_price=110850.0, tif="Alo", oid="4"
-        )]
+        ),
+    ]
     df = yolo.build_orders_df(orders)
     print_full(df)
     # df.to_csv(f"data/yolo_orders_TEST.csv")
@@ -105,29 +104,6 @@ def do_report_stats(datestamp=None):
     yolo.report_stats(datestamp=datestamp, write_csv=True)
     yolo.shutdown()
     yolo.shutdown()
-
-
-# def build_order_list_by_id(id_list: list[int]):
-#     yolo = Yolo(ensure_update=False)
-#     orders = []
-#     for oid in id_list:
-#         order_resp = yolo.hl_info.query_order_by_oid(yolo.hl_address, oid)
-#         order_obj = order_resp["order"]["order"]
-#         # order = Order(**order_obj)
-#         order = Order(
-#             oid=oid,
-#             coin=order_obj["coin"],
-#             side=order_obj["side"],
-#             size=order_obj["sz"],
-#             limit_price=order_obj["limitPx"],
-#             tif=order_obj["tif"],
-#             time=datetime.fromtimestamp(
-#                 order_obj["timestamp"] / 1000, timezone.utc
-#             ),
-#         )
-#         orders.append(order)
-#     print(f"Orders by ID: {orders}")
-#     return orders
 
 
 def save_api_files():
@@ -200,10 +176,6 @@ def get_historic():
     yolo = Yolo(ensure_update=False)
     historic_orders = yolo.get_historic_orders()
     print(historic_orders)
-
-
-# def read_spreadsheet():
-#     yolo = Yolo(ensure_update=False)
 
 
 if __name__ == "__main__":
