@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pandas as pd
 
@@ -19,7 +19,7 @@ class TestGetHistoricOrders:
                 "sz": "1.5",
                 "limitPx": "60000",
                 "tif": "Alo",
-                "timestamp": _ts_ms(datetime(2026, 8, 1, 12, 0, tzinfo=timezone.utc)),
+                "timestamp": _ts_ms(datetime(2026, 8, 1, 12, 0, tzinfo=UTC)),
             },
             "status": "resting",
         }
@@ -31,7 +31,7 @@ class TestGetHistoricOrders:
                 "sz": "1.0",
                 "limitPx": "3000",
                 "tif": "Alo",
-                "timestamp": _ts_ms(datetime(2026, 8, 1, 13, 0, tzinfo=timezone.utc)),
+                "timestamp": _ts_ms(datetime(2026, 8, 1, 13, 0, tzinfo=UTC)),
             },
             "status": "canceled",
         }
@@ -43,7 +43,7 @@ class TestGetHistoricOrders:
                 "sz": "0.0",
                 "limitPx": "150",
                 "tif": "Alo",
-                "timestamp": _ts_ms(datetime(2026, 8, 1, 14, 0, tzinfo=timezone.utc)),
+                "timestamp": _ts_ms(datetime(2026, 8, 1, 14, 0, tzinfo=UTC)),
             },
             "status": "filled",
         }
@@ -55,7 +55,7 @@ class TestGetHistoricOrders:
                 "sz": "10",
                 "limitPx": "1",
                 "tif": "Alo",
-                "timestamp": _ts_ms(datetime(2026, 8, 2, 9, 0, tzinfo=timezone.utc)),
+                "timestamp": _ts_ms(datetime(2026, 8, 2, 9, 0, tzinfo=UTC)),
             },
             "status": "resting",
         }
@@ -84,14 +84,14 @@ class TestGetHistoricOrders:
                 "sz": "1.5",
                 "limitPx": "60000",
                 "tif": "Alo",
-                "timestamp": _ts_ms(datetime(2026, 8, 1, 12, 0, tzinfo=timezone.utc)),
+                "timestamp": _ts_ms(datetime(2026, 8, 1, 12, 0, tzinfo=UTC)),
             },
             "status": "resting",
         }
         yolo_instance.hl_info = FakeHLInfo(historical_orders_result=[in_date])
 
         orders = yolo_instance.get_historic_orders(
-            date=datetime(2026, 8, 1, tzinfo=timezone.utc)
+            date=datetime(2026, 8, 1, tzinfo=UTC)
         )
 
         assert len(orders) == 1
@@ -103,7 +103,7 @@ class TestReport:
         monkeypatch.chdir(tmp_path)
         (tmp_path / "data").mkdir()
 
-        today = datetime.now(timezone.utc)
+        today = datetime.now(UTC)
         order_time = today.replace(hour=10, minute=0, second=0, microsecond=0)
 
         historic_order = {

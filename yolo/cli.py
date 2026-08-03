@@ -1,18 +1,18 @@
 import json
 import logging
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pandas as pd
 from dotenv import load_dotenv
 
 from yolo import logger
-from yolo.model import Yolo, Order, direction_category
+from yolo.model import Order, Yolo, direction_category
 from yolo.util import print_full
 
 LOG_DIR = "/Users/ageach/Documents/logs/yolo"
 
-now = datetime.now(timezone.utc)
+now = datetime.now(UTC)
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s %(message)s",

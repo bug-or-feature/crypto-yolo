@@ -3,7 +3,7 @@ import os
 import time
 import traceback
 from dataclasses import asdict, dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import numpy as np
 import pandas as pd
@@ -110,7 +110,7 @@ class Yolo:
 
             # write out initial state of spreadsheet
             # TODO check initial state to make sure its not all zeros
-            datestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            datestamp = datetime.now(UTC).strftime("%Y-%m-%d")
             initial_state_df = pd.DataFrame.from_dict(
                 self.get_yth_data(), orient="index"
             )
@@ -417,11 +417,11 @@ class Yolo:
             ts_raw = order_status["order"]["statusTimestamp"]
             logger.info(f"Attempting to create timestamp from {ts_raw}")
             order.time = datetime.fromtimestamp(
-                order_status["order"]["statusTimestamp"] / 1000, timezone.utc
+                order_status["order"]["statusTimestamp"] / 1000, UTC
             )
         except Exception as e:
             logger.error(f"Error setting time for order: {e}, trying manually")
-            order.time = datetime.now(timezone.utc)
+            order.time = datetime.now(UTC)
 
     def do_manual_order(self, coin="BTC", raw_size=0.0, side="B", tif="Alo"):
 
@@ -557,7 +557,7 @@ class Yolo:
 
     def waiting_for_api(self):
         last_refresh = self.get_api_last_refresh()
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         return last_refresh.date() != now.date()
 
     def get_api_last_refresh(self):
@@ -568,13 +568,13 @@ class Yolo:
         )
         rwapi_values = rwapi.get("values", [])
         last_refresh = datetime.strptime(rwapi_values[0][0], "%Y-%m-%d").replace(
-            tzinfo=timezone.utc
+            tzinfo=UTC
         )
         return last_refresh
 
     def get_recent_fills(self, start_time=None, end_time=None):
         if start_time is None:
-            start_time = datetime.now(tz=timezone.utc).replace(
+            start_time = datetime.now(tz=UTC).replace(
                 hour=9, minute=0, second=0, microsecond=0
             )
 
@@ -658,7 +658,7 @@ class Yolo:
         return orders_df
 
     def report(self, write_csv=True):
-        datestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        datestamp = datetime.now(UTC).strftime("%Y-%m-%d")
 
         print("Getting orders from history")
         order_list = self.get_historic_orders()
@@ -678,7 +678,7 @@ class Yolo:
     def report_stats(self, datestamp=None, write_csv=True):
 
         if datestamp is None:
-            datestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            datestamp = datetime.now(UTC).strftime("%Y-%m-%d")
 
         is_df = pd.read_csv(
             f"data/yolo_initial_state_{datestamp}.csv", index_col="coin"
@@ -739,7 +739,7 @@ class Yolo:
         history_df = pd.read_parquet("data_api/history.parquet", engine="pyarrow")
         # filter by date
         if date is None:
-            date = datetime.now(timezone.utc)
+            date = datetime.now(UTC)
             date = date.replace(hour=0, minute=0, second=0, microsecond=0)
         weights_df = history_df.loc[date.strftime("%Y-%m-%d") :]
         weights_df = weights_df.droplevel(level=0)
@@ -854,7 +854,7 @@ class Yolo:
         return weights_df
 
     def save_api_data(self, endpoint):
-        datestamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        datestamp = datetime.now(UTC).strftime("%Y-%m-%d")
         url = f"{BASE}{endpoint}?api_key={os.environ['RW_API_KEY']}&days=1"
         resp = self._session.get(url)
         json_dict = json.loads(resp.text)
@@ -911,9 +911,9 @@ class Yolo:
                 Defaults to today.
         """
         if date is None:
-            target_date = datetime.now(timezone.utc).date()
+            target_date = datetime.now(UTC).date()
         elif isinstance(date, str):
-            target_date = datetime.strptime(date, "%Y-%m-%d").date()
+            target_date = datetime.strptime(date, "%Y-%m-%d").date()  # noqa: DTZ007
         elif isinstance(date, datetime):
             target_date = date.date()
         else:
@@ -921,19 +921,10 @@ class Yolo:
 
         historic_orders = self.hl_info.historical_orders(self.hl_address)
 
-        # oids = [
-        #     entry["order"]["oid"]
-        #     for entry in historic_orders
-        #     if datetime.fromtimestamp(
-        #         entry["order"]["timestamp"] / 1000).date() == target_date
-        # ]
-
         orders_for_date = [
             entry
             for entry in historic_orders
-            if datetime.fromtimestamp(
-                entry["order"]["timestamp"] / 1000, timezone.utc
-            ).date()
+            if datetime.fromtimestamp(entry["order"]["timestamp"] / 1000, UTC).date()
             == target_date
         ]
 
@@ -948,7 +939,7 @@ class Yolo:
                 limit_price=order_obj["order"]["limitPx"],
                 tif=order_obj["order"]["tif"],
                 time=datetime.fromtimestamp(
-                    order_obj["order"]["timestamp"] / 1000, timezone.utc
+                    order_obj["order"]["timestamp"] / 1000, UTC
                 ),
                 status=order_obj["status"],
             )

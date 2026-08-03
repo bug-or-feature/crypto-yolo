@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from yolo.model import MAX_SIDE_REVERSALS, Order, OscillationDetected, Yolo
 
@@ -35,20 +35,20 @@ class TestSetTimeForOrder:
         order = Order(coin="BTC")
         order_status = {"order": {"statusTimestamp": 1700000000000}}
         Yolo.set_time_for_order(order, order_status)
-        assert order.time == datetime.fromtimestamp(1700000000000 / 1000, timezone.utc)
+        assert order.time == datetime.fromtimestamp(1700000000000 / 1000, UTC)
 
     def test_missing_key_falls_back_to_now(self):
         order = Order(coin="BTC")
-        before = datetime.now(timezone.utc)
+        before = datetime.now(UTC)
         Yolo.set_time_for_order(order, {})
-        after = datetime.now(timezone.utc)
+        after = datetime.now(UTC)
         assert before <= order.time <= after
 
     def test_malformed_timestamp_falls_back_to_now(self):
         order = Order(coin="BTC")
-        before = datetime.now(timezone.utc)
+        before = datetime.now(UTC)
         Yolo.set_time_for_order(order, {"order": {"statusTimestamp": "not-a-number"}})
-        after = datetime.now(timezone.utc)
+        after = datetime.now(UTC)
         assert before <= order.time <= after
 
 
@@ -62,7 +62,7 @@ class TestBuildOrdersDf:
                 limit_price=60000.0,
                 tif="Alo",
                 oid=2,
-                time=datetime(2026, 8, 1, 10, 0, tzinfo=timezone.utc),
+                time=datetime(2026, 8, 1, 10, 0, tzinfo=UTC),
                 status="resting",
             ),
             Order(
@@ -72,7 +72,7 @@ class TestBuildOrdersDf:
                 limit_price=3000.0,
                 tif="Gtc",
                 oid=1,
-                time=datetime(2026, 8, 1, 9, 0, tzinfo=timezone.utc),
+                time=datetime(2026, 8, 1, 9, 0, tzinfo=UTC),
                 status="filled",
             ),
         ]
