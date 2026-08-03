@@ -39,9 +39,9 @@ mults = {
 BASE = "https://api.robotwealth.com/v1/yolo/"
 MAX_DECIMALS = 6
 POSITION_ROW = "I"
-# number of consecutive batches a coin can require a trade before we treat it
-# as non-converging
-MAX_CONSECUTIVE_ACTIVE_BATCHES = 5
+# number of times a coin's trade side can reverse (buy -> sell -> buy ...)
+# before we treat it as oscillating
+MAX_SIDE_REVERSALS = 3
 
 def direction_category(value):
     if value > 0.0:
@@ -52,13 +52,13 @@ def direction_category(value):
         return ""
 
 class OscillationDetected(Exception):
-    # Raised when a coin has required a trade in too many consecutive batches
+    # Raised when a coin's trade side has reversed too many times
     def __init__(self, coin: str, history: list):
         self.coin = coin
         self.history = history
         super().__init__(
-            f"Oscillation detected for {coin}: traded in {len(history)} "
-            f"consecutive batches (recent sides: {history})"
+            f"Oscillation detected for {coin}: side reversed "
+            f"{MAX_SIDE_REVERSALS} times (recent sides: {history})"
         )
 
 
@@ -120,10 +120,10 @@ class Yolo:
         # remember orders
         self.orders = []
 
-        # track per-coin trade side and consecutive active-batch counts to
-        # detect non-converging rebalances
+        # track per-coin trade side history and reversal counts to detect
+        # oscillating (flip-flopping) rebalances
         self.side_history: dict[str, list] = {}
-        self.consecutive_active_batches: dict[str, int] = {}
+        self.reversal_counts: dict[str, int] = {}
 
     def shutdown(self):
         self.google_service.close()
@@ -267,16 +267,22 @@ class Yolo:
         return side == "B"
 
     def _mark_coin_converged(self, coin: str):
-        self.consecutive_active_batches[coin] = 0
+        self.reversal_counts[coin] = 0
+        self.side_history[coin] = []
 
     def _mark_coin_traded_and_check_oscillation(self, coin: str, side: str):
         history = self.side_history.setdefault(coin, [])
+
+        if history and history[-1] != side:
+            count = self.reversal_counts.get(coin, 0) + 1
+        else:
+            count = self.reversal_counts.get(coin, 0)
+        self.reversal_counts[coin] = count
+
         history.append(side)
 
-        count = self.consecutive_active_batches.get(coin, 0) + 1
-        self.consecutive_active_batches[coin] = count
-        if count > MAX_CONSECUTIVE_ACTIVE_BATCHES:
-            raise OscillationDetected(coin, history[-count:])
+        if count >= MAX_SIDE_REVERSALS:
+            raise OscillationDetected(coin, history)
 
     def create_orders(self, order_map=None, skip=None, all_gtc=False):
 
