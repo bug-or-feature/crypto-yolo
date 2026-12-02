@@ -27,13 +27,13 @@ load_dotenv()
 
 
 def manual_order(coin="BTC", size=0.0001, side="B", tif="Alo"):
-    yolo = Yolo()
+    yolo = Yolo(init_google=False)
     yolo.do_manual_order(coin=coin, raw_size=size, side=side, tif=tif)
 
 
 def update_only():
     yolo = Yolo()
-    yolo.update_yth_balances()
+    yolo.update_yth_balances(yolo.get_hl_balance())
     yolo.update_yth_positions()
     yolo.shutdown()
 
@@ -55,7 +55,8 @@ def pre_report():
 
 
 def do_yolo():
-    yolo = Yolo()
+    yolo = Yolo(init_google=True, init_rwapi=False)
+    # yolo = Yolo(init_google=False, init_rwapi=True)
     # yolo = Yolo(ensure_update=False)
     yolo.do_yolo_orders()
     # yolo.do_yolo_orders(skip=["DOGE"])
@@ -120,14 +121,15 @@ def check_historical_date():
 
 
 def check_weights_df(hl_balance: float | None = None):
-    yolo = Yolo(ensure_update=False)
+    yolo = Yolo(init_google=False, init_rwapi=True, ensure_update=False)
     # yolo = Yolo(perform_init=False)
-    yolo.build_weights_df(hl_balance=hl_balance)
+    weights = yolo.build_weights_df(hl_balance=hl_balance)
+    print_full(weights)
 
 
 def write_yolo_history():
     history = {}
-    with open("data_api/historical_2026-02-14.json") as file:
+    with open("data_api/historical_2026-11-24.json") as file:
         history = json.load(file)
     history_df = pd.DataFrame.from_dict(history)
     history_df.set_index(["date", "ticker"], inplace=True)
@@ -168,8 +170,13 @@ def read_yolo_history():
 
 
 def update_yolo_history():
-    yolo = Yolo(perform_init=False)
+    yolo = Yolo(init_google=False)
     yolo.update_history()
+
+
+def write_unrounded_history(days=10):
+    yolo = Yolo(init_google=False)
+    print_full(yolo.write_unrounded_history(days=days).tail(20))
 
 
 def get_historic():
@@ -177,10 +184,17 @@ def get_historic():
     historic_orders = yolo.get_historic_orders()
     print(historic_orders)
 
+def compare_trade_sources():
+    yolo = Yolo(init_google=True, init_rwapi=True, ensure_update=False)
+    # yolo = Yolo(perform_init=False)
+    #weights = yolo.build_weights_df()
+    print_full(yolo._google_state_df)
+    # print_full(yolo._rw_state_df)
 
 if __name__ == "__main__":
     # manual_order(coin="BTC", size=0.0019, side="B")
-    # manual_order(coin="ADA", size=55.0, side="B", tif="Gtc")
+    # manual_order(coin="HYPE", size=0.4, side="A", tif="Alo")
+    #manual_order(coin="BTC", size=0.002, side="A", tif="Alo")
     # update_sheet_positions()
     # update_sheet_position_for_coin("SOL")
     # do_balances()
@@ -201,10 +215,12 @@ if __name__ == "__main__":
     # order_status_by_oid(238394154478)
     # build_order_list_by_id([256653814187])
     # check_weights_df()
-    # check_weights_df(hl_balance=5000.00)
+    # check_weights_df(hl_balance=5749.00)
     # save_api_files()
     # write_yolo_history()
     # read_yolo_history()
     # update_yolo_history()
     # check_historical_date()
     # get_historic()
+    # compare_trade_sources()
+    # write_unrounded_history()

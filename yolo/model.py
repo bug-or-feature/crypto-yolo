@@ -30,7 +30,7 @@ ROW_MAP = {
 }
 
 mults = {
-    "trade_buffer": 0.1,
+    "trade_buffer": 0.05,
     "momentum_multiplier": 1.10,
     "trend_multiplier": 1.10,
     "carry_multiplier": 0.80,
@@ -77,14 +77,23 @@ class Order:
 
 
 class Yolo:
-    def __init__(self, perform_init=True, ensure_update=True):
+    def __init__(self, init_google= True, init_rwapi = False, ensure_update= True):
 
         logger.info("starting")
 
         self._session = requests.Session()
         self._session.headers.update({"User-Agent": "Mozilla/5.0"})
 
-        if perform_init:
+        # connect to HL
+        self.hl_address, self.hl_info, self.hl_exchange = setup_hl(skip_ws=True)
+
+        # create a map of roundings
+        self.size_map = {}
+        meta = self.hl_info.meta()
+        for asset_info in meta["universe"]:
+            self.size_map[asset_info["name"]] = asset_info["szDecimals"]
+
+        if init_google:
             # connect to google
             creds = service_account.Credentials.from_service_account_file(
                 os.environ["GOOGLE_CREDENTIALS_FILE"]
@@ -95,29 +104,26 @@ class Yolo:
             # google sheet ID
             self.ss_id = os.environ["SPREADSHEET_ID"]
 
-            # connect to HL
-            self.hl_address, self.hl_info, self.hl_exchange = setup_hl(skip_ws=True)
-
-            # create a map of roundings
-            self.size_map = {}
-            meta = self.hl_info.meta()
-            for asset_info in meta["universe"]:
-                self.size_map[asset_info["name"]] = asset_info["szDecimals"]
+            # update the balance in the YTH sheet
+            self.update_yth_balances(self.get_hl_balance())
 
             if ensure_update:
-                self.update_yth_balances()
                 self.wait_for_yth_ready()
 
             # write out initial state of spreadsheet
             # TODO check initial state to make sure its not all zeros
             datestamp = datetime.now(UTC).strftime("%Y-%m-%d")
-            initial_state_df = pd.DataFrame.from_dict(
+            self._google_state_df = pd.DataFrame.from_dict(
                 self.get_yth_data(), orient="index"
             )
-            initial_state_df.index.name = "coin"
+            self._google_state_df.index.name = "coin"
             is_filename = f"data/yolo_initial_state_{datestamp}.csv"
             if not os.path.exists(is_filename):
-                initial_state_df.to_csv(f"data/yolo_initial_state_{datestamp}.csv")
+                self._google_state_df.to_csv(f"data/yolo_initial_state_{datestamp}.csv")
+
+        if init_rwapi:
+            self.update_history()
+            self._rw_state_df = self.build_weights_df()
 
         # remember orders
         self.orders = []
@@ -153,7 +159,7 @@ class Yolo:
                     valueInputOption="USER_ENTERED",
                     body=body,
                 )
-                .execute()
+                .execute(num_retries=5)
             )
             logger.info(f"{range_name} {result.get('updatedCells')} cells updated.")
             return result
@@ -245,8 +251,8 @@ class Yolo:
         self.update_sheet_values("Q1", [["TRUE"]])
         time.sleep(60)
 
-    def update_yth_balances(self):
-        logger.info("Updating YTH balances")
+    def get_hl_balance(self):
+        logger.info("Getting HL balance")
         abstraction_state = self.hl_info.query_user_abstraction_state(self.hl_address)
         if abstraction_state == "unifiedAccount":
             balances = self.get_balances(self.hl_info.spot_user_state(self.hl_address))
@@ -254,6 +260,11 @@ class Yolo:
         else:
             user_state = self.hl_info.user_state(self.hl_address)
             hl_balance = round(float(user_state["marginSummary"]["accountValue"]), 2)
+
+        return hl_balance
+
+    def update_yth_balances(self, hl_balance: float):
+        logger.info("Updating YTH balances")
         self.update_sheet_values("B3", [[hl_balance]])
         self.update_sheet_values("B4", [[hl_balance]])
 
@@ -497,7 +508,7 @@ class Yolo:
             time.sleep(2)
 
             # updating YTH spreadsheet balances
-            self.update_yth_balances()
+            self.update_yth_balances(self.get_hl_balance())
 
             # create orders
             order_map = self.create_orders(order_map, skip=skip, all_gtc=all_gtc)
@@ -733,10 +744,13 @@ class Yolo:
             summ_df.to_csv(f"data/yolo_summary_{datestamp}.csv")
 
     def build_weights_df(
-        self, date: datetime | None = None, hl_balance: float | None = None
+        self, date: datetime | None = None, round: int = 8
     ) -> pd.DataFrame:
+
+        hl_balance = self.get_hl_balance()
+
         # load history
-        history_df = pd.read_parquet("data_api/history.parquet", engine="pyarrow")
+        history_df = pd.read_parquet("data_api/history_unrounded.parquet", engine="pyarrow")
         # filter by date
         if date is None:
             date = datetime.now(UTC)
@@ -777,10 +791,6 @@ class Yolo:
             weights_df.at[f"{coin}USDT", "curr_pos"] = float(size)
 
         weights_df["curr_pos_val"] = weights_df["price"] * weights_df["curr_pos"]
-
-        user_state = self.hl_info.user_state(self.hl_address)
-        if hl_balance is None:
-            hl_balance = round(float(user_state["marginSummary"]["accountValue"]), 2)
 
         weights_df["curr_weight"] = (
             weights_df["curr_pos"] * weights_df["price"]
@@ -833,20 +843,20 @@ class Yolo:
             weights_df[
                 [
                     "price",
-                    "momentum",
-                    "trend",
-                    "carry",
-                    "vol",
-                    "uct_weight",
-                    "vst_weight",
+                    #"momentum",
+                    #"trend",
+                    #"carry",
+                    #"vol",
+                    #"uct_weight",
+                    #"vst_weight",
                     "curr_pos",
-                    "curr_pos_val",
-                    "curr_weight",
+                    #"curr_pos_val",
+                    #"curr_weight",
                     "trade",
                     "trade_val",
-                    "post_trade_pos",
-                    "post_trade_pos_val",
-                    "post_trade_weight",
+                    #"post_trade_pos",
+                    #"post_trade_pos_val",
+                    #"post_trade_weight",
                 ]
             ]
         )
@@ -862,7 +872,7 @@ class Yolo:
             json.dump(json_dict["data"], f, ensure_ascii=False, indent=2)
         # return json_dict
 
-    def get_latest_historical(self, days) -> pd.DataFrame:
+    def get_latest_historical(self, days, decimals=None) -> pd.DataFrame:
         url = f"{BASE}historical?api_key={os.environ['RW_API_KEY']}&days={days}"
         resp = self._session.get(url)
         json_dict = json.loads(resp.text)
@@ -879,8 +889,8 @@ class Yolo:
             inplace=True,
         )
         weights_df.set_index(["date", "ticker"], inplace=True)
-        weights_df = weights_df.round(
-            {
+        if decimals is None:
+            decimals = {
                 "price": 2,
                 "momentum": 3,
                 "trend": 3,
@@ -888,8 +898,26 @@ class Yolo:
                 "combo": 3,
                 "vol": 3,
             }
-        )
+        weights_df = weights_df.round(decimals)
         return weights_df
+
+    def write_unrounded_history(
+        self, days=10, path="data_api/history_unrounded.parquet"
+    ):
+        decimals = {
+            "price": 8,
+            "momentum": 8,
+            "trend": 8,
+            "carry": 8,
+            "combo": 8,
+            "vol": 8,
+        }
+        history_df = self.get_latest_historical(days=days, decimals=decimals)
+        history_df = history_df.loc[
+            :, ["price", "momentum", "trend", "carry", "vol", "combo"]
+        ].sort_index()
+        history_df.to_parquet(path, engine="pyarrow", index=True)
+        return history_df
 
     def update_history(self):
         history_df = pd.read_parquet("data_api/history.parquet", engine="pyarrow")
