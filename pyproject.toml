@@ -9,19 +9,18 @@ description = "Auto trade YOLO strategy"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
-    "ccxt>=4,<5",
     "google-api-python-client>=2,<3",
     "hyperliquid-python-sdk>=0,<1",
-    "nautilus-trader>=1,<2",
+    "numpy>=2,<3",
     "pandas>=2,<3",
-    "polars>=1,<2",
+    "pyarrow>=18",
     "python-dotenv>=1,<2",
     "requests>=2,<3",
 ]
 
 [project.scripts]
 yolo-run = "yolo.cli:do_yolo"
-yolo-pos = "yolo.cli:update_sheet_positions"
+yolo-pos = "yolo.cli:update_only"
 
 [dependency-groups]
 dev = [

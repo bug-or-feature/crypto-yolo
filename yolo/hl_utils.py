@@ -28,9 +28,6 @@ def setup_hl(skip_ws=False, perp_dexs=None):
     vault_var = "HYPERLIQUID_TESTNET_VAULT" if USE_TESTNET else "HYPERLIQUID_VAULT"
     api_url = TESTNET_API_URL if USE_TESTNET else MAINNET_API_URL
 
-    debug_key = os.environ[pk_var]
-    logger.info(f"Account from key: {debug_key}")
-
     account: LocalAccount = eth_account.Account.from_key(os.environ[pk_var])
     address = os.environ[vault_var]
     if address == "":

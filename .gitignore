@@ -11,3 +11,11 @@ wheels/
 
 # environment
 .env
+
+# generated data and logs
+data/
+data_api/
+htmlcov/
+.coverage
+yolo.log
+incidents/*/run.log
