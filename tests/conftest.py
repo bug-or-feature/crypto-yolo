@@ -1,11 +1,41 @@
+import pandas as pd
 import pytest
+import requests
 
 from yolo.model import Yolo
 
 
 @pytest.fixture
+def history_df():
+    rows = [
+        ("ADAUSDT", 0.10, 0.05, -0.02, 0.60, 0.80),
+        ("BTCUSDT", -0.05, 0.01, 0.04, 0.40, 60000.0),
+        ("ETHUSDT", 0.02, 0.03, -0.01, 0.50, 3000.0),
+    ]
+    index = pd.MultiIndex.from_tuples(
+        [(pd.Timestamp("2026-08-01"), r[0]) for r in rows], names=["date", "ticker"]
+    )
+    return pd.DataFrame(
+        {
+            "price": [r[5] for r in rows],
+            "momentum": [r[1] for r in rows],
+            "trend": [r[2] for r in rows],
+            "carry": [r[3] for r in rows],
+            "vol": [r[4] for r in rows],
+            "combo": [0.1] * len(rows),
+        },
+        index=index,
+    )
+
+
+@pytest.fixture
 def yolo_instance():
-    yolo = Yolo(perform_init=False)
+    # bypass __init__ so no network/credentials are needed
+    yolo = Yolo.__new__(Yolo)
+    yolo._session = requests.Session()
+    yolo.orders = []
+    yolo.side_history = {}
+    yolo.reversal_counts = {}
     yolo.hl_address = "0xTestAddress"
     yolo.size_map = {
         "ADA": 0,
@@ -116,7 +146,7 @@ class _FakeExecutable:
     def __init__(self, result):
         self._result = result
 
-    def execute(self):
+    def execute(self, **kwargs):
         return self._result
 
 
@@ -127,7 +157,7 @@ class FakeHttpResponse:
 
 
 class _RaisingExecutable:
-    def execute(self):
+    def execute(self, **kwargs):
         from googleapiclient.errors import HttpError
 
         raise HttpError(
@@ -142,7 +172,7 @@ class _FakeValuesResource:
         self._calls = calls
         self._raise_on = raise_on or set()
 
-    def get(self, spreadsheetId, range):
+    def get(self, spreadsheetId, range, **kwargs):
         self._calls.append(("get", range))
         if "get" in self._raise_on:
             return _RaisingExecutable()

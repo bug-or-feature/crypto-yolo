@@ -30,5 +30,15 @@ dev = [
     "pytest-cov>=6,<7",
 ]
 
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--cov=yolo --cov-report=term-missing:skip-covered"
+
+[tool.coverage.run]
+omit = ["yolo/hacked_hl.py"]
+
+[tool.coverage.report]
+fail_under = 60
+
 [tool.ruff.lint]
 ignore = []
