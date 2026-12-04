@@ -1,12 +1,12 @@
-import os
 import logging
-import eth_account
-from eth_account.signers.local import LocalAccount
+import os
 
+import eth_account
+from dotenv import load_dotenv
+from eth_account.signers.local import LocalAccount
 from hyperliquid.exchange import Exchange
 from hyperliquid.info import Info
 from hyperliquid.utils.constants import MAINNET_API_URL, TESTNET_API_URL
-from dotenv import load_dotenv
 
 load_dotenv()
 logger = logging.getLogger("hl_utils")

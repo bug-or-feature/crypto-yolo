@@ -184,17 +184,19 @@ def get_historic():
     historic_orders = yolo.get_historic_orders()
     print(historic_orders)
 
+
 def compare_trade_sources():
     yolo = Yolo(init_google=True, init_rwapi=True, ensure_update=False)
     # yolo = Yolo(perform_init=False)
-    #weights = yolo.build_weights_df()
+    # weights = yolo.build_weights_df()
     print_full(yolo._google_state_df)
     # print_full(yolo._rw_state_df)
+
 
 if __name__ == "__main__":
     # manual_order(coin="BTC", size=0.0019, side="B")
     # manual_order(coin="HYPE", size=0.4, side="A", tif="Alo")
-    #manual_order(coin="BTC", size=0.002, side="A", tif="Alo")
+    # manual_order(coin="BTC", size=0.002, side="A", tif="Alo")
     # update_sheet_positions()
     # update_sheet_position_for_coin("SOL")
     # do_balances()

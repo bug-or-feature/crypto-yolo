@@ -38,6 +38,9 @@ mults = {
 
 BASE = "https://api.robotwealth.com/v1/yolo/"
 MAX_DECIMALS = 6
+HISTORY_PATH = "data_api/history_unrounded.parquet"
+HISTORY_COLUMNS = ["price", "momentum", "trend", "carry", "vol", "combo"]
+HISTORY_DECIMALS = dict.fromkeys(HISTORY_COLUMNS, 8)
 POSITION_ROW = "I"
 # number of times a coin's trade side can reverse (buy -> sell -> buy ...)
 # before we treat it as oscillating
@@ -77,7 +80,7 @@ class Order:
 
 
 class Yolo:
-    def __init__(self, init_google= True, init_rwapi = False, ensure_update= True):
+    def __init__(self, init_google=True, init_rwapi=False, ensure_update=True):
 
         logger.info("starting")
 
@@ -214,7 +217,11 @@ class Yolo:
         spreadsheet_data = {}
         cells = (
             self.sheets.values()
-            .get(spreadsheetId=self.ss_id, range="Trades!A15:M24")
+            .get(
+                spreadsheetId=self.ss_id,
+                range="Trades!A15:M24",
+                valueRenderOption="UNFORMATTED_VALUE",
+            )
             .execute()
         )
         cell_values = cells.get("values", [])
@@ -222,7 +229,7 @@ class Yolo:
         for row in cell_values:
             instrument = {
                 "arrival_price": float(row[1]),
-                "position": float(row[8].replace(",", "")),
+                "position": float(row[8]),
                 "trade": float(row[11]),
                 "trade_val": float(row[12]),
             }
@@ -743,14 +750,12 @@ class Yolo:
         if write_csv:
             summ_df.to_csv(f"data/yolo_summary_{datestamp}.csv")
 
-    def build_weights_df(
-        self, date: datetime | None = None, round: int = 8
-    ) -> pd.DataFrame:
+    def build_weights_df(self, date: datetime | None = None) -> pd.DataFrame:
 
         hl_balance = self.get_hl_balance()
 
         # load history
-        history_df = pd.read_parquet("data_api/history_unrounded.parquet", engine="pyarrow")
+        history_df = pd.read_parquet(HISTORY_PATH, engine="pyarrow")
         # filter by date
         if date is None:
             date = datetime.now(UTC)
@@ -758,8 +763,9 @@ class Yolo:
         weights_df = history_df.loc[date.strftime("%Y-%m-%d") :]
         weights_df = weights_df.droplevel(level=0)
 
+        traded_tickers = [f"{coin}USDT" for coin in ROW_MAP]
         weights_df = weights_df.loc[
-            :, ["price", "momentum", "trend", "carry", "vol", "combo"]
+            weights_df.index.isin(traded_tickers), HISTORY_COLUMNS
         ]
 
         weights_df["uct_weight"] = (
@@ -821,21 +827,25 @@ class Yolo:
 
         weights_df = weights_df.round(
             {
-                "price": 2,
-                "momentum": 3,
-                "trend": 3,
-                "carry": 3,
-                "vol": 3,
-                "uct_weight": 3,
-                "vst_weight": 3,
-                "curr_pos": 5,
+                "price": 8,
+                "momentum": 6,
+                "trend": 6,
+                "carry": 6,
+                "vol": 6,
+                "combo": 6,
+                "uct_weight": 6,
+                "abs_comb_weight": 6,
+                "vol_scaled_weight": 6,
+                "abs_vol_scaled_weight": 6,
+                "vst_weight": 6,
+                "curr_pos": MAX_DECIMALS,
                 "curr_pos_val": 2,
-                "curr_weight": 3,
-                "trade": 4,
+                "curr_weight": 6,
+                "trade": MAX_DECIMALS,
                 "trade_val": 2,
-                "post_trade_pos": 5,
+                "post_trade_pos": MAX_DECIMALS,
                 "post_trade_pos_val": 2,
-                "post_trade_weight": 3,
+                "post_trade_weight": 6,
             }
         )
 
@@ -843,20 +853,20 @@ class Yolo:
             weights_df[
                 [
                     "price",
-                    #"momentum",
-                    #"trend",
-                    #"carry",
-                    #"vol",
-                    #"uct_weight",
-                    #"vst_weight",
+                    # "momentum",
+                    # "trend",
+                    # "carry",
+                    # "vol",
+                    # "uct_weight",
+                    # "vst_weight",
                     "curr_pos",
-                    #"curr_pos_val",
-                    #"curr_weight",
+                    # "curr_pos_val",
+                    # "curr_weight",
                     "trade",
                     "trade_val",
-                    #"post_trade_pos",
-                    #"post_trade_pos_val",
-                    #"post_trade_weight",
+                    # "post_trade_pos",
+                    # "post_trade_pos_val",
+                    # "post_trade_weight",
                 ]
             ]
         )
@@ -901,32 +911,21 @@ class Yolo:
         weights_df = weights_df.round(decimals)
         return weights_df
 
-    def write_unrounded_history(
-        self, days=10, path="data_api/history_unrounded.parquet"
-    ):
-        decimals = {
-            "price": 8,
-            "momentum": 8,
-            "trend": 8,
-            "carry": 8,
-            "combo": 8,
-            "vol": 8,
-        }
-        history_df = self.get_latest_historical(days=days, decimals=decimals)
-        history_df = history_df.loc[
-            :, ["price", "momentum", "trend", "carry", "vol", "combo"]
-        ].sort_index()
+    def get_unrounded_historical(self, days) -> pd.DataFrame:
+        history_df = self.get_latest_historical(days=days, decimals=HISTORY_DECIMALS)
+        return history_df.loc[:, HISTORY_COLUMNS].sort_index()
+
+    def write_unrounded_history(self, days=10, path=HISTORY_PATH):
+        history_df = self.get_unrounded_historical(days=days)
         history_df.to_parquet(path, engine="pyarrow", index=True)
         return history_df
 
     def update_history(self):
-        history_df = pd.read_parquet("data_api/history.parquet", engine="pyarrow")
-        latest = self.get_latest_historical(days=1)
+        history_df = pd.read_parquet(HISTORY_PATH, engine="pyarrow")
+        latest = self.get_unrounded_historical(days=1)
         try:
             history_df = pd.concat([history_df, latest], axis=0, verify_integrity=True)
-            history_df.to_parquet(
-                "data_api/history.parquet", engine="pyarrow", index=True
-            )
+            history_df.to_parquet(HISTORY_PATH, engine="pyarrow", index=True)
         except ValueError:
             logger.error(
                 "Problem concatenating - likely already added. Not updating history file"
@@ -941,7 +940,7 @@ class Yolo:
         if date is None:
             target_date = datetime.now(UTC).date()
         elif isinstance(date, str):
-            target_date = datetime.strptime(date, "%Y-%m-%d").date()  # noqa: DTZ007
+            target_date = datetime.strptime(date, "%Y-%m-%d").date()
         elif isinstance(date, datetime):
             target_date = date.date()
         else:
