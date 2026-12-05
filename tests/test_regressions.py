@@ -126,6 +126,23 @@ class TestApiErrorStatus:
             api_weights.save_api_data("weights")
         assert "test-key" not in str(exc.value)
 
+    def test_connection_error_does_not_leak_key(
+        self, api_weights, monkeypatch, tmp_path
+    ):
+        monkeypatch.setenv("RW_API_KEY", "test-key")
+        monkeypatch.chdir(tmp_path)
+
+        def fail(url, **kwargs):
+            raise requests.ConnectionError(f"Max retries exceeded with url: {url}")
+
+        monkeypatch.setattr(api_weights.session, "get", fail)
+
+        with pytest.raises(requests.RequestException, match="ConnectionError") as exc:
+            api_weights.save_api_data("weights")
+        assert "test-key" not in str(exc.value)
+        assert exc.value.__cause__ is None
+        assert exc.value.__suppress_context__
+
     @pytest.mark.parametrize(
         "body", ['{"success": false, "data": []}', '{"success": true, "data": []}']
     )

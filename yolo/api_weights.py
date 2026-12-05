@@ -74,7 +74,13 @@ class ApiWeights:
         return f"{BASE}{endpoint}?api_key={os.environ['RW_API_KEY']}&days={days}"
 
     def _fetch(self, endpoint: str, days: int) -> dict:
-        resp = self.session.get(self._url(endpoint, days), timeout=REQUEST_TIMEOUT)
+        try:
+            resp = self.session.get(self._url(endpoint, days), timeout=REQUEST_TIMEOUT)
+        except requests.RequestException as e:
+            # request errors embed the URL, which carries the API key
+            raise requests.RequestException(
+                f"RW API {endpoint} request failed: {type(e).__name__}"
+            ) from None
         if not resp.ok:
             # raised here rather than raise_for_status, whose message embeds the API key
             raise requests.HTTPError(

@@ -1,6 +1,9 @@
 import logging
 import sys
 
+# these log full request URLs at DEBUG, and the RW API key is in the URL
+QUIET_LOGGERS = ("urllib3", "googleapiclient.discovery_cache")
+
 
 def configure_logging(level: str = "INFO") -> None:
     logging.basicConfig(
@@ -9,3 +12,5 @@ def configure_logging(level: str = "INFO") -> None:
         datefmt="%Y-%m-%d %H:%M:%S",
         stream=sys.stdout,
     )
+    for name in QUIET_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)

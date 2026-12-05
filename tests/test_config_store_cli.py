@@ -43,6 +43,16 @@ class TestConfig:
             Config.from_env(env)
 
 
+def test_debug_logging_keeps_urllib3_quiet():
+    import logging
+
+    from yolo.logging_setup import configure_logging
+
+    configure_logging("DEBUG")
+
+    assert logging.getLogger("urllib3").getEffectiveLevel() == logging.WARNING
+
+
 class TestStore:
     def test_csv_round_trip_creates_parent_dirs(self, tmp_path):
         store = Store(str(tmp_path))
