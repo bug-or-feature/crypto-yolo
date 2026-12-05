@@ -24,6 +24,7 @@ class SheetWeights:
         ensure_update: bool = True,
         clock: Callable[[], datetime] = utc_now,
         on_close: Callable[[], None] | None = None,
+        max_refresh_attempts: int = 5,
     ):
         self.sheets = sheets
         self.ss_id = ss_id
@@ -31,6 +32,7 @@ class SheetWeights:
         self.ensure_update = ensure_update
         self.clock = clock
         self._on_close = on_close
+        self.max_refresh_attempts = max_refresh_attempts
 
     def prepare(self) -> None:
         self.update_balances(self.hl.balance())
@@ -62,8 +64,8 @@ class SheetWeights:
             logger.info(f"{range_name} {result.get('updatedCells')} cells updated.")
             return result
         except HttpError as error:
-            logger.error(f"An error occurred: {error}")
-            return error
+            logger.error(f"Sheet write to {range_name} failed: {error}")
+            raise
 
     def update_positions(self):
         logger.info("Updating positions in YTH spreadsheet")
@@ -93,7 +95,8 @@ class SheetWeights:
                 f"{result.get('totalUpdatedCells')} cells updated."
             )
         except HttpError as error:
-            logger.error(f"An error occurred updating positions: {error}")
+            logger.error(f"Sheet position update failed: {error}")
+            raise
 
     def update_position_for_coin(self, coin):
         logger.info(f"Updating position for {coin} in YTH spreadsheet")
@@ -161,8 +164,15 @@ class SheetWeights:
 
     def wait_for_ready(self):
         logger.info("Checking YOLO weights update timestamp")
+        attempts = 0
         while self.waiting_for_api():
+            if attempts >= self.max_refresh_attempts:
+                raise TimeoutError(
+                    f"Sheet still stale after {attempts} refresh attempts"
+                )
+            attempts += 1
             logger.info(
+                f"Refresh attempt {attempts}/{self.max_refresh_attempts}: "
                 f"Sheet last refreshed {self.get_last_refresh().date()}, "
                 f"today is {self.clock().date()}: triggering refresh"
             )

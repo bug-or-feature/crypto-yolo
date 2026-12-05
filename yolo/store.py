@@ -42,3 +42,13 @@ class Store:
         fs, fs_path = url_to_fs(self._prepare(key))
         with fs.open(fs_path, "w", encoding="utf-8") as f:
             json.dump(obj, f, ensure_ascii=False, indent=2)
+
+    def read_json(self, key: str) -> Any:
+        fs, fs_path = url_to_fs(self.path(key))
+        with fs.open(fs_path, "r", encoding="utf-8") as f:
+            return json.load(f)
+
+    def delete(self, key: str) -> None:
+        fs, fs_path = url_to_fs(self.path(key))
+        if fs.exists(fs_path):
+            fs.rm(fs_path)

@@ -1,8 +1,11 @@
 import time
+import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
 
 import pandas as pd
+from hyperliquid.utils.error import Error as HyperliquidError
+from hyperliquid.utils.types import Cloid
 
 from yolo import logger
 from yolo.config import Config
@@ -10,6 +13,7 @@ from yolo.domain import (
     MAX_DECIMALS,
     MAX_SIDE_REVERSALS,
     ROW_MAP,
+    KillSwitchTriggered,
     Order,
     OscillationDetected,
 )
@@ -18,6 +22,25 @@ from yolo.reporting import Reporter, state_key
 from yolo.store import Store
 from yolo.util import utc_now
 from yolo.weights import WeightSource
+
+# failures talking to Hyperliquid or reading its responses; network errors are OSError
+API_ERRORS = (OSError, KeyError, ValueError, HyperliquidError)
+
+# every order the bot places carries a client order id starting with "YOLO" in hex,
+# so its own resting orders can be told apart from manual ones
+OWN_CLOID_PREFIX = "0x594f4c4f"
+
+
+class OrderRejected(RuntimeError):
+    """The exchange kept rejecting a coin's order past the error cap."""
+
+
+def new_cloid() -> Cloid:
+    return Cloid.from_str(OWN_CLOID_PREFIX + uuid.uuid4().hex[:24])
+
+
+def is_own_order(open_order: dict) -> bool:
+    return str(open_order.get("cloid") or "").startswith(OWN_CLOID_PREFIX)
 
 
 class Yolo:
@@ -40,6 +63,8 @@ class Yolo:
         self.clock = clock
 
         self.orders: list[Order] = []
+        self.notional_sent = 0.0
+        self.untradeable: set[str] = set()
 
         # track per-coin trade side history and reversal counts to detect
         # oscillating (flip-flopping) rebalances
@@ -161,7 +186,17 @@ class Yolo:
                 side = self.text_side(instr_data["trade_val"])
 
                 size = round(abs(instr_data["trade"]), self.size_map[coin])
+                if size == 0:
+                    logger.warning(
+                        f"{coin}: trade {abs(instr_data['trade'])} rounds to zero "
+                        f"at {self.size_map[coin]} decimals, cannot trade it"
+                    )
+                    self.untradeable.add(coin)
+                    orders.add(coin)
+                    continue
+                self.untradeable.discard(coin)
                 limit_price = self.limit_price(coin)
+                self._check_limits(coin, size * limit_price)
 
                 if all_gtc:
                     tif, tif_reason = "Gtc", "all_gtc escalation"
@@ -175,9 +210,20 @@ class Yolo:
                     f"(position {instr_data['position']}, tif {tif}: {tif_reason})"
                 )
 
+                cloid = new_cloid()
                 order = Order(
-                    coin=coin, side=side, size=size, limit_price=limit_price, tif=tif
+                    coin=coin,
+                    side=side,
+                    size=size,
+                    limit_price=limit_price,
+                    tif=tif,
+                    cloid=cloid.to_raw(),
                 )
+
+                if self.config.dry_run:
+                    logger.info(f"DRY RUN: not sending {order}")
+                    orders.add(coin)
+                    continue
 
                 order_result = self.hl.exchange.order(
                     coin,
@@ -185,6 +231,7 @@ class Yolo:
                     size,
                     limit_price,
                     {"limit": {"tif": tif}},
+                    cloid=cloid,
                 )
                 logger.info(f"Order result: {order_result}")
 
@@ -202,16 +249,13 @@ class Yolo:
                             self.set_time_for_order(order, order_status)
                             order.oid = oid
                             self.orders.append(order)
+                            self.notional_sent += size * limit_price
                             self._mark_coin_traded_and_check_oscillation(coin, side)
                             logger.info(f"{kind} order status by oid: {order_status}")
                     if "error" in status:
-                        error_map[coin] = error_map.get(coin, 0) + 1
-                        logger.warning(
-                            f"{coin}: order rejected ({status['error']}), "
-                            f"attempt {error_map[coin]}, will retry"
-                        )
+                        self._record_order_error(coin, error_map, status["error"])
                 else:
-                    logger.warning(f"{coin}: exchange returned {order_result}")
+                    self._record_order_error(coin, error_map, order_result)
 
         logger.info(
             f"Limit orders complete: coins={sorted(orders)} "
@@ -220,13 +264,59 @@ class Yolo:
 
         return order_map
 
+    def _record_order_error(self, coin: str, error_map: dict, error) -> None:
+        error_map[coin] = error_map.get(coin, 0) + 1
+        cap = self.config.max_order_errors
+        logger.warning(
+            f"{coin}: order rejected ({error}), attempt {error_map[coin]}/{cap}"
+        )
+        if error_map[coin] >= cap:
+            raise OrderRejected(f"{coin}: {cap} consecutive rejections, last: {error}")
+
+    def _check_limits(self, coin: str, notional: float) -> None:
+        cfg = self.config
+        if cfg.max_trade_usd and notional > cfg.max_trade_usd:
+            raise KillSwitchTriggered(
+                f"{coin}: order notional {notional:.2f} exceeds "
+                f"MAX_TRADE_USD {cfg.max_trade_usd}"
+            )
+        total = self.notional_sent + notional
+        if cfg.max_total_usd and total > cfg.max_total_usd:
+            raise KillSwitchTriggered(
+                f"{coin}: run notional {total:.2f} would exceed "
+                f"MAX_TOTAL_USD {cfg.max_total_usd}"
+            )
+
+    def cancel_own_orders(self) -> int:
+        """Cancel resting orders placed by this bot, leaving other orders alone."""
+        open_orders = self.hl.info.open_orders(self.hl.address)
+        own = [o for o in open_orders if is_own_order(o)]
+        logger.info(
+            f"{len(open_orders)} open orders, {len(own)} placed by the bot, "
+            f"{len(open_orders) - len(own)} left alone"
+        )
+        for open_order in own:
+            if self.config.dry_run:
+                logger.info(f"DRY RUN: not cancelling {open_order}")
+                continue
+            logger.info(f"cancelling order {open_order}")
+            self.hl.exchange.cancel(open_order["coin"], open_order["oid"])
+        return len(own)
+
+    def _cancel_after_failure(self) -> None:
+        try:
+            cancelled = self.cancel_own_orders()
+            logger.critical(f"Run failed: cancelled {cancelled} of the bot's orders")
+        except API_ERRORS:
+            logger.exception("Could not cancel own orders after failure")
+
     @staticmethod
     def set_time_for_order(order: Order, order_status: dict):
         try:
             ts_raw = order_status["order"]["statusTimestamp"]
             logger.info(f"Attempting to create timestamp from {ts_raw}")
             order.time = datetime.fromtimestamp(ts_raw / 1000, UTC)
-        except Exception as e:
+        except (KeyError, TypeError, ValueError, OverflowError, OSError) as e:
             logger.error(f"Error setting time for order: {e}, trying manually")
             order.time = datetime.now(UTC)
 
@@ -267,15 +357,7 @@ class Yolo:
             order_map = {}
 
         try:
-            open_orders = self.hl.info.open_orders(self.hl.address)
-            if len(open_orders) > 0:
-                logger.info(f"Cancelling {len(open_orders)} open orders")
-                for open_order in open_orders:
-                    logger.info(f"cancelling order {open_order}")
-                    self.hl.exchange.cancel(open_order["coin"], open_order["oid"])
-                logger.info("Cancelling done")
-            else:
-                logger.info("No open orders to cancel")
+            self.cancel_own_orders()
 
             logger.info("Step: syncing positions to weight source")
             self.weights.sync()
@@ -287,6 +369,7 @@ class Yolo:
             raise
         except Exception:
             logger.exception("Error creating order batch")
+            raise
 
         # TODO only wait if any open orders
         if len(order_map) > 0:
@@ -328,13 +411,28 @@ class Yolo:
                     f"Batch {count + 1}/{max_batches}: trades remain above "
                     f"min, all_gtc={do_all_gtc}"
                 )
+                orders_before = len(self.orders)
                 self.create_orders_batch(all_gtc=do_all_gtc, skip=skip)
                 count += 1
 
-            logger.info(
-                f"YOLO orders done: no trades above min after {count} batches, "
-                f"{len(self.orders)} orders placed"
-            )
+                if self.config.dry_run:
+                    logger.info("DRY RUN: stopping after one batch")
+                    break
+                if len(self.orders) == orders_before and self.untradeable:
+                    logger.warning(
+                        f"No orders placed and {sorted(self.untradeable)} cannot be "
+                        f"traded at their size precision, stopping"
+                    )
+                    break
+            else:
+                logger.info(
+                    f"YOLO orders done: no trades above min after {count} "
+                    f"batches, {len(self.orders)} orders placed"
+                )
+        except BaseException:
+            logger.critical("Run aborted, cancelling the bot's open orders")
+            self._cancel_after_failure()
+            raise
         finally:
             # write out whatever reports we can
             if len(self.orders) > 0:
@@ -342,5 +440,5 @@ class Yolo:
                 try:
                     self.reporter.report()
                     self.reporter.report_stats()
-                except Exception:
+                except API_ERRORS:
                     logger.exception("Failed to write reports on exit")

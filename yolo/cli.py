@@ -1,20 +1,28 @@
 import argparse
+import signal
 import sys
 from collections.abc import Sequence
 from contextlib import contextmanager
-from datetime import datetime
+from dataclasses import replace
+from datetime import datetime, timedelta
 
 import pandas as pd
 from dotenv import load_dotenv
+from googleapiclient.errors import HttpError
 
 from yolo import logger
 from yolo.api_weights import ApiWeights
 from yolo.config import WEIGHT_SOURCES, Config
 from yolo.domain import direction_category
-from yolo.factory import build_yolo
+from yolo.factory import build_clock, build_yolo
 from yolo.logging_setup import configure_logging
-from yolo.model import Yolo
+from yolo.model import API_ERRORS, Yolo
+from yolo.run_guard import RunGuard
+from yolo.store import Store
 from yolo.util import print_full
+
+# anything else is a programming error and surfaces as an uncaught traceback
+EXPECTED_FAILURES = (*API_ERRORS, RuntimeError, HttpError)
 
 
 @contextmanager
@@ -26,10 +34,45 @@ def yolo_session(config: Config, **kwargs):
         yolo.shutdown()
 
 
-def cmd_run(config: Config, args):
+@contextmanager
+def terminate_as_exit():
+    """Turn SIGTERM into SystemExit so cleanup (cancelling orders) runs."""
+
+    def handler(signum, frame):
+        raise SystemExit(128 + signum)
+
+    previous = signal.signal(signal.SIGTERM, handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+
+
+def _rebalance(config: Config, args):
     with yolo_session(config, source=args.source) as yolo:
         yolo.start()
         yolo.do_yolo_orders(skip=args.skip)
+
+
+def cmd_run(config: Config, args):
+    if args.dry_run:
+        config = replace(config, dry_run=True)
+    if config.dry_run:
+        logger.info("DRY RUN: no orders will be sent or cancelled, no run marker kept")
+        _rebalance(config, args)
+        return
+
+    guard = RunGuard(
+        Store(config.data_dir),
+        lock_ttl=timedelta(minutes=config.lock_ttl_minutes),
+        clock=build_clock(config),
+    )
+    if guard.completed() and not args.force:
+        logger.info("Today's run already completed, nothing to do (--force to rerun)")
+        return
+    with guard.running(), terminate_as_exit():
+        _rebalance(config, args)
+        guard.mark_completed()
 
 
 def cmd_positions(config: Config, args):
@@ -138,6 +181,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = add("run", cmd_run, "run a full rebalance cycle")
     p.add_argument("--source", choices=WEIGHT_SOURCES, help="override WEIGHT_SOURCE")
     p.add_argument("--skip", nargs="*", default=[], help="coins to leave untouched")
+    p.add_argument("--dry-run", action="store_true", help="log orders, send none")
+    p.add_argument("--force", action="store_true", help="run even if done today")
 
     p = add("positions", cmd_positions, "push HL positions/balances to the sheet")
     p.add_argument("--coin", help="only update this coin's position")
@@ -185,9 +230,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     configure_logging(config.log_level)
     try:
         args.func(config, args)
-    except Exception:
+    except EXPECTED_FAILURES:
         logger.exception(f"yolo {args.command} failed")
         return 1
+    except Exception:
+        logger.critical(f"yolo {args.command} hit an unexpected error", exc_info=True)
+        raise
     return 0
 
 

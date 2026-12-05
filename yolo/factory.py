@@ -1,4 +1,7 @@
 import os
+from collections.abc import Callable
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import requests
 from google.oauth2 import service_account
@@ -26,7 +29,17 @@ def build_session() -> requests.Session:
     return session
 
 
-def build_sheet_weights(hl: HLAccount, ensure_update: bool = True) -> SheetWeights:
+def build_clock(config: Config) -> Callable[[], datetime]:
+    tz = ZoneInfo(config.timezone)
+    return lambda: datetime.now(tz)
+
+
+def build_sheet_weights(
+    hl: HLAccount,
+    config: Config,
+    ensure_update: bool = True,
+    clock: Callable[[], datetime] | None = None,
+) -> SheetWeights:
     creds = service_account.Credentials.from_service_account_file(
         os.environ["GOOGLE_CREDENTIALS_FILE"]
     )
@@ -37,6 +50,8 @@ def build_sheet_weights(hl: HLAccount, ensure_update: bool = True) -> SheetWeigh
         hl=hl,
         ensure_update=ensure_update,
         on_close=service.close,
+        max_refresh_attempts=config.sheet_refresh_attempts,
+        **({"clock": clock} if clock else {}),
     )
 
 
@@ -48,9 +63,10 @@ def build_weight_source(
     ensure_update: bool = True,
 ) -> WeightSource:
     source = source or config.weight_source
+    clock = build_clock(config)
     if source == "sheet":
-        return build_sheet_weights(hl, ensure_update=ensure_update)
-    return ApiWeights(hl=hl, session=build_session(), store=store)
+        return build_sheet_weights(hl, config, ensure_update=ensure_update, clock=clock)
+    return ApiWeights(hl=hl, session=build_session(), store=store, clock=clock)
 
 
 def build_yolo(
@@ -67,10 +83,12 @@ def build_yolo(
         if with_weights
         else None
     )
+    clock = build_clock(config)
     return Yolo(
         hl=hl,
         config=config,
         store=store,
-        reporter=Reporter(hl, store),
+        reporter=Reporter(hl, store, clock=clock),
         weights=weights,
+        clock=clock,
     )

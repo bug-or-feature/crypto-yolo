@@ -1,9 +1,11 @@
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
+from zoneinfo import ZoneInfo
 
 HL_ENVS = ("mainnet", "testnet")
 WEIGHT_SOURCES = ("sheet", "api")
+TRUTHY = ("1", "true", "yes", "on")
 
 
 @dataclass(frozen=True)
@@ -12,11 +14,19 @@ class Config:
     weight_source: str = "sheet"
     data_dir: str = "."
     log_level: str = "INFO"
+    timezone: str = "UTC"
     min_trade_usd: float = 10.0
     max_batches: int = 30
     gtc_after_batches: int = 2
     fill_wait_attempts: int = 5
     fill_wait_seconds: int = 10
+    max_order_errors: int = 6
+    sheet_refresh_attempts: int = 5
+    lock_ttl_minutes: int = 120
+    dry_run: bool = False
+    # kill-switches, 0 disables
+    max_trade_usd: float = 0.0
+    max_total_usd: float = 0.0
 
     def __post_init__(self):
         if self.hl_env not in HL_ENVS:
@@ -26,6 +36,10 @@ class Config:
                 f"weight_source must be one of {WEIGHT_SOURCES}, "
                 f"got {self.weight_source!r}"
             )
+        try:
+            ZoneInfo(self.timezone)
+        except (KeyError, ValueError) as e:
+            raise ValueError(f"unknown timezone {self.timezone!r}") from e
 
     @property
     def use_testnet(self) -> bool:
@@ -34,21 +48,24 @@ class Config:
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Config:
         env = os.environ if env is None else env
-        defaults = cls()
+        d = cls()
         return cls(
-            hl_env=env.get("HL_ENV", defaults.hl_env),
-            weight_source=env.get("WEIGHT_SOURCE", defaults.weight_source),
-            data_dir=env.get("DATA_DIR", defaults.data_dir),
-            log_level=env.get("LOG_LEVEL", defaults.log_level),
-            min_trade_usd=float(env.get("MIN_TRADE_USD", defaults.min_trade_usd)),
-            max_batches=int(env.get("MAX_BATCHES", defaults.max_batches)),
-            gtc_after_batches=int(
-                env.get("GTC_AFTER_BATCHES", defaults.gtc_after_batches)
+            hl_env=env.get("HL_ENV", d.hl_env),
+            weight_source=env.get("WEIGHT_SOURCE", d.weight_source),
+            data_dir=env.get("DATA_DIR", d.data_dir),
+            log_level=env.get("LOG_LEVEL", d.log_level),
+            timezone=env.get("TIMEZONE", d.timezone),
+            min_trade_usd=float(env.get("MIN_TRADE_USD", d.min_trade_usd)),
+            max_batches=int(env.get("MAX_BATCHES", d.max_batches)),
+            gtc_after_batches=int(env.get("GTC_AFTER_BATCHES", d.gtc_after_batches)),
+            fill_wait_attempts=int(env.get("FILL_WAIT_ATTEMPTS", d.fill_wait_attempts)),
+            fill_wait_seconds=int(env.get("FILL_WAIT_SECONDS", d.fill_wait_seconds)),
+            max_order_errors=int(env.get("MAX_ORDER_ERRORS", d.max_order_errors)),
+            sheet_refresh_attempts=int(
+                env.get("SHEET_REFRESH_ATTEMPTS", d.sheet_refresh_attempts)
             ),
-            fill_wait_attempts=int(
-                env.get("FILL_WAIT_ATTEMPTS", defaults.fill_wait_attempts)
-            ),
-            fill_wait_seconds=int(
-                env.get("FILL_WAIT_SECONDS", defaults.fill_wait_seconds)
-            ),
+            lock_ttl_minutes=int(env.get("LOCK_TTL_MINUTES", d.lock_ttl_minutes)),
+            dry_run=env.get("DRY_RUN", "").lower() in TRUTHY,
+            max_trade_usd=float(env.get("MAX_TRADE_USD", d.max_trade_usd)),
+            max_total_usd=float(env.get("MAX_TOTAL_USD", d.max_total_usd)),
         )

@@ -36,9 +36,6 @@ def _btc_only_trades(trade_val, trade):
     }
 
 
-@pytest.mark.xfail(
-    strict=True, reason="zero-size rounding loop, incidents/zec_loop_2026-07-23"
-)
 def test_trade_above_minimum_value_but_rounding_to_zero_size_sends_no_order(
     yolo_instance,
 ):
@@ -53,11 +50,9 @@ def test_trade_above_minimum_value_but_rounding_to_zero_size_sends_no_order(
     yolo_instance.create_orders(skip=[c for c in ROW_MAP if c != "BTC"])
 
     assert yolo_instance.hl.exchange.order_calls == []
+    assert yolo_instance.untradeable == {"BTC"}
 
 
-@pytest.mark.xfail(
-    strict=True, reason="create_orders_batch swallows non-oscillation errors"
-)
 def test_create_orders_batch_propagates_unexpected_errors(yolo_instance, monkeypatch):
     monkeypatch.setattr("yolo.model.time.sleep", lambda *a, **k: None)
 
@@ -96,7 +91,6 @@ class TestWaitForReady:
 
         assert len(triggers) == 1
 
-    @pytest.mark.xfail(strict=True, reason="wait_for_ready has no timeout")
     def test_gives_up_when_sheet_never_refreshes(self, sheet_weights, monkeypatch):
         self._stale_sheet(sheet_weights)
         triggers = []
@@ -113,21 +107,38 @@ class TestWaitForReady:
 
 
 class TestApiErrorStatus:
-    @pytest.mark.xfail(strict=True, reason="API status codes are not checked")
-    def test_save_api_data_raises_on_http_error(
+    def test_save_api_data_raises_on_http_error_without_leaking_key(
         self, api_weights, monkeypatch, tmp_path
     ):
         monkeypatch.setenv("RW_API_KEY", "test-key")
         monkeypatch.chdir(tmp_path)
 
         class ErrorResponse:
+            ok = False
             status_code = 500
             text = '{"error": "server error"}'
 
-            def raise_for_status(self):
-                raise requests.HTTPError("500 Server Error")
+        monkeypatch.setattr(
+            api_weights.session, "get", lambda url, **kw: ErrorResponse()
+        )
 
-        monkeypatch.setattr(api_weights.session, "get", lambda url: ErrorResponse())
+        with pytest.raises(requests.HTTPError, match="HTTP 500") as exc:
+            api_weights.save_api_data("weights")
+        assert "test-key" not in str(exc.value)
 
-        with pytest.raises(requests.HTTPError):
+    @pytest.mark.parametrize(
+        "body", ['{"success": false, "data": []}', '{"success": true, "data": []}']
+    )
+    def test_unusable_payload_raises(self, api_weights, monkeypatch, tmp_path, body):
+        monkeypatch.setenv("RW_API_KEY", "test-key")
+        monkeypatch.chdir(tmp_path)
+
+        class BadPayload:
+            ok = True
+            status_code = 200
+            text = body
+
+        monkeypatch.setattr(api_weights.session, "get", lambda url, **kw: BadPayload())
+
+        with pytest.raises(RuntimeError, match="no usable data"):
             api_weights.save_api_data("weights")

@@ -6,6 +6,9 @@ from yolo.api_weights import HISTORY_KEY, ApiWeights
 
 
 class FakeResponse:
+    ok = True
+    status_code = 200
+
     def __init__(self, text):
         self.text = text
 
@@ -39,7 +42,7 @@ class TestGetLatestHistorical:
         }
         captured_urls = []
 
-        def fake_get(url):
+        def fake_get(url, **kwargs):
             captured_urls.append(url)
             return FakeResponse(json.dumps(payload))
 
@@ -65,7 +68,9 @@ class TestSaveApiData:
 
         payload = {"data": [{"foo": "bar"}], "success": True, "last_updated": "x"}
         monkeypatch.setattr(
-            api_weights.session, "get", lambda url: FakeResponse(json.dumps(payload))
+            api_weights.session,
+            "get",
+            lambda url, **kw: FakeResponse(json.dumps(payload)),
         )
 
         api_weights.save_api_data("weights")

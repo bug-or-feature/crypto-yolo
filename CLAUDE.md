@@ -14,13 +14,22 @@ An automated trading bot that runs the "YOLO" strategy on Hyperliquid (a perps D
   - `yolo <command>` → `yolo.cli:main` — argparse CLI; `yolo --help` lists the commands (`run`, `positions`, `trades`, `report`, `stats`, `fills`, `manual-order`, `update-history`, `compare`, ...).
   - `yolo-run` → `yolo.cli:run` — runs a full rebalance cycle (same as `yolo run`).
   - `yolo-pos` → `yolo.cli:positions` — pushes current HL positions/balances to the sheet.
-- Tests: `uv run pytest` (coverage floor is enforced from `pyproject.toml`). Tests that expose known bugs are `xfail(strict=True)` in `tests/test_regressions.py`.
+- Tests: `uv run pytest` (coverage floor is enforced from `pyproject.toml`). Regression tests for past incidents are in `tests/test_regressions.py`; safety behaviour is in `tests/test_safety.py`.
 
 ## Configuration / secrets
 
 Secrets are loaded via `python-dotenv` from a `.env` file (gitignored): `HYPERLIQUID_PK` / `HYPERLIQUID_VAULT` (or the `_TESTNET_` variants), `GOOGLE_CREDENTIALS_FILE`, `SPREADSHEET_ID`, `RW_API_KEY`.
 
-Non-secret settings come from env vars parsed by `yolo/config.py:Config.from_env()`: `HL_ENV` (`mainnet`|`testnet`), `WEIGHT_SOURCE` (`sheet`|`api`), `DATA_DIR` (a local dir or fsspec URL), `LOG_LEVEL`, `MIN_TRADE_USD`, `MAX_BATCHES`, `GTC_AFTER_BATCHES`, `FILL_WAIT_ATTEMPTS`, `FILL_WAIT_SECONDS`. Defaults reproduce the previous behaviour. Logs go to stdout only.
+Non-secret settings come from env vars parsed by `yolo/config.py:Config.from_env()`: `HL_ENV` (`mainnet`|`testnet`), `WEIGHT_SOURCE` (`sheet`|`api`), `DATA_DIR` (a local dir or fsspec URL), `LOG_LEVEL`, `MIN_TRADE_USD`, `MAX_BATCHES`, `GTC_AFTER_BATCHES`, `FILL_WAIT_ATTEMPTS`, `FILL_WAIT_SECONDS`, `TIMEZONE` (the "today" used for state files, default `UTC`), `MAX_ORDER_ERRORS`, `SHEET_REFRESH_ATTEMPTS`, `LOCK_TTL_MINUTES`. Logs go to stdout only.
+
+Safety settings (all off/unlimited by default): `DRY_RUN` (or `yolo run --dry-run`) logs the orders without sending or cancelling anything, does one batch, and keeps no run marker; `MAX_TRADE_USD` caps a single order's notional and `MAX_TOTAL_USD` caps the notional of all orders in a run (both abort the run when hit; the total counts every order sent, including cancelled and replaced ones, so leave headroom).
+
+## Runtime safety
+
+- `yolo run` takes a lock (`state/run.lock.json`, best effort, stale after `LOCK_TTL_MINUTES`) and writes `state/completed_<date>.json` on success; a second run the same day exits 0 doing nothing unless `--force`. A failed run writes no marker, and rerunning resumes from live positions.
+- Every order carries a client order id starting `0x594f4c4f` ("YOLO"). Only orders with that prefix are cancelled per batch and on failure (exception, max batches, kill-switch, SIGTERM/Ctrl-C); manual or other orders are left alone.
+- Errors propagate to a non-zero exit. A coin rejected `MAX_ORDER_ERRORS` times raises; a trade that rounds to zero size is logged and treated as untradeable, and the run stops cleanly once only such trades remain.
+- Sheet write failures raise, the sheet refresh wait is capped, and the API source raises on HTTP errors, empty payloads and stale history rather than sizing from old data.
 
 ## Architecture
 
@@ -59,7 +68,7 @@ these files can be used to track problems and chase bugs. If the application cra
 ## Known open issues (`notes/todo.txt`)
 
 - Fix a crash from 2025-11-17.
-- Handle the case where the desired trade is above the $10 minimum but rounds to a zero size, producing a repeating no-op loop (related: `incidents/zec_loop_2026-07-23`).
+- (Fixed in Phase 3) a trade above the $10 minimum that rounds to zero size no longer loops; see `incidents/zec_loop_2026-07-23`.
 
 ## Style
 - lint new code with ruff check - `uvx ruff check --output-format=concise`

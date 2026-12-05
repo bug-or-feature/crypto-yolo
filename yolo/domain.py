@@ -39,7 +39,7 @@ def direction_category(value):
         return ""
 
 
-class OscillationDetected(Exception):
+class OscillationDetected(RuntimeError):
     # Raised when a coin's trade side has reversed too many times
     def __init__(self, coin: str, history: list):
         self.coin = coin
@@ -50,9 +50,14 @@ class OscillationDetected(Exception):
         )
 
 
+class KillSwitchTriggered(RuntimeError):
+    """A configured trading limit would be exceeded; the run must stop."""
+
+
 @dataclass
 class Order:
     coin: str = ""
+    cloid: str | None = None
     size: float | None = None
     side: str | None = None
     limit_price: float = 0.0

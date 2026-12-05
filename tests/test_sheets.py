@@ -1,3 +1,4 @@
+import pytest
 from googleapiclient.errors import HttpError
 
 from tests.conftest import FakeSheets
@@ -70,12 +71,20 @@ class TestUpdateValues:
         assert result["updatedCells"] == 1
         assert sheet_weights.sheets.data["B3"] == [[42]]
 
-    def test_http_error_is_caught_and_returned(self, sheet_weights):
+    def test_http_error_propagates(self, sheet_weights):
         sheet_weights.sheets = FakeSheets(raise_on={"update"})
 
-        result = sheet_weights.update_values("B3", [[42]])
+        with pytest.raises(HttpError):
+            sheet_weights.update_values("B3", [[42]])
 
-        assert isinstance(result, HttpError)
+    def test_position_update_http_error_propagates(self, sheet_weights, hl):
+        hl.info._user_state = {
+            "assetPositions": [{"position": {"coin": "BTC", "szi": "0.5"}}]
+        }
+        sheet_weights.sheets = FakeSheets(raise_on={"batchUpdate"})
+
+        with pytest.raises(HttpError):
+            sheet_weights.update_positions()
 
 
 class TestUpdatePositions:

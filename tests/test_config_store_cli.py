@@ -103,6 +103,20 @@ class TestCli:
         assert cli.main(["run"]) == 1
         assert patched.weights.calls[-1] == "close"
 
+    def test_unexpected_error_is_logged_then_reraised(
+        self, patched, monkeypatch, caplog
+    ):
+        def bug(skip=None, max_batches=None):
+            raise TypeError("programming error")
+
+        monkeypatch.setattr(patched, "do_yolo_orders", bug)
+
+        with pytest.raises(TypeError):
+            cli.main(["run"])
+
+        assert "unexpected error" in caplog.text
+        assert patched.weights.calls[-1] == "close"
+
     def test_trades_prints_without_preparing(self, patched):
         assert cli.main(["trades"]) == 0
         assert "prepare" not in patched.weights.calls

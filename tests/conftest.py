@@ -179,10 +179,12 @@ class FakeHLExchange:
             "response": {"data": {"statuses": [{"resting": {"oid": 1}}]}},
         }
         self.order_calls = []
+        self.cloids = []
         self.cancel_calls = []
 
-    def order(self, coin, is_buy, size, limit_price, order_type):
+    def order(self, coin, is_buy, size, limit_price, order_type, cloid=None):
         self.order_calls.append((coin, is_buy, size, limit_price, order_type))
+        self.cloids.append(cloid)
         queue = self._order_results.get(coin)
         if queue:
             return queue.pop(0)

@@ -14,6 +14,7 @@ from yolo.util import print_full, utc_now
 
 BASE = "https://api.robotwealth.com/v1/yolo/"
 HISTORY_KEY = "data_api/history_unrounded.parquet"
+REQUEST_TIMEOUT = 30
 HISTORY_COLUMNS = ["price", "momentum", "trend", "carry", "vol", "combo"]
 HISTORY_DECIMALS = dict.fromkeys(HISTORY_COLUMNS, 8)
 API_COLUMN_NAMES = {
@@ -72,17 +73,27 @@ class ApiWeights:
     def _url(self, endpoint: str, days: int) -> str:
         return f"{BASE}{endpoint}?api_key={os.environ['RW_API_KEY']}&days={days}"
 
+    def _fetch(self, endpoint: str, days: int) -> dict:
+        resp = self.session.get(self._url(endpoint, days), timeout=REQUEST_TIMEOUT)
+        if not resp.ok:
+            # raised here rather than raise_for_status, whose message embeds the API key
+            raise requests.HTTPError(
+                f"RW API {endpoint} returned HTTP {resp.status_code}", response=resp
+            )
+        json_dict = json.loads(resp.text)
+        if json_dict.get("success") is False or not json_dict.get("data"):
+            raise RuntimeError(f"RW API {endpoint} returned no usable data")
+        return json_dict
+
     def save_api_data(self, endpoint: str):
         datestamp = self.clock().strftime("%Y-%m-%d")
-        resp = self.session.get(self._url(endpoint, 1))
-        json_dict = json.loads(resp.text)
+        json_dict = self._fetch(endpoint, 1)
         self.store.write_json(
             json_dict["data"], f"data_api/{endpoint}_{datestamp}.json"
         )
 
     def get_latest_historical(self, days, decimals=None) -> pd.DataFrame:
-        resp = self.session.get(self._url("historical", days))
-        json_dict = json.loads(resp.text)
+        json_dict = self._fetch("historical", days)
         weights_df = pd.DataFrame.from_dict(json_dict["data"])
         weights_df.rename(columns=API_COLUMN_NAMES, inplace=True)
         weights_df.set_index(["date", "ticker"], inplace=True)
@@ -130,12 +141,21 @@ class ApiWeights:
         if date is None:
             date = self.clock().replace(hour=0, minute=0, second=0, microsecond=0)
         weights_df = history_df.loc[date.strftime("%Y-%m-%d") :]
+        if weights_df.empty:
+            raise RuntimeError(
+                f"No API weights on or after {date:%Y-%m-%d}; history is stale "
+                f"(latest {history_df.index.get_level_values(0).max()})"
+            )
         weights_df = weights_df.droplevel(level=0)
 
         traded_tickers = [f"{coin}USDT" for coin in ROW_MAP]
         weights_df = weights_df.loc[
             weights_df.index.isin(traded_tickers), HISTORY_COLUMNS
         ]
+
+        missing = sorted(set(traded_tickers) - set(weights_df.index))
+        if missing:
+            logger.warning(f"No API weights for traded tickers: {missing}")
 
         weights_df["uct_weight"] = (
             (weights_df["momentum"] * mults["momentum_multiplier"])
