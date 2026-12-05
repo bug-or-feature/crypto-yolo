@@ -11,34 +11,40 @@ An automated trading bot that runs the "YOLO" strategy on Hyperliquid (a perps D
 - Install deps: `uv sync` (uv.lock is present; pyproject uses `flit_core` as the build backend).
   Requires Python 3.14 (see `.python-version`).
 - Console scripts (defined in `pyproject.toml`, installed into `.venv/bin`):
-  - `yolo-run` → `yolo.cli:do_yolo` — runs a full rebalance cycle (main entry point).
-  - `yolo-pos` → `yolo.cli:update_sheet_positions` — pushes current HL positions/balances to the sheet.
-- Most one-off operations (manual orders, reports, history maintenance) are exposed as plain functions in `yolo/cli.py` and invoked by uncommenting a line in the `if __name__ == "__main__":` block at the bottom of that file, e.g. `manual_order()`, `do_reports()`, `recent_fills()`, `update_yolo_history()`.
+  - `yolo <command>` → `yolo.cli:main` — argparse CLI; `yolo --help` lists the commands (`run`, `positions`, `trades`, `report`, `stats`, `fills`, `manual-order`, `update-history`, `compare`, ...).
+  - `yolo-run` → `yolo.cli:run` — runs a full rebalance cycle (same as `yolo run`).
+  - `yolo-pos` → `yolo.cli:positions` — pushes current HL positions/balances to the sheet.
+- Tests: `uv run pytest` (coverage floor is enforced from `pyproject.toml`). Tests that expose known bugs are `xfail(strict=True)` in `tests/test_regressions.py`.
 
 ## Configuration / secrets
 
-Secrets are loaded via `python-dotenv` from a `.env` file (gitignored): `HYPERLIQUID_PK` / `HYPERLIQUID_VAULT` (or the `_TESTNET_` variants), `GOOGLE_CREDENTIALS_FILE`, `SPREADSHEET_ID`, `RW_API_KEY`. Mainnet vs. testnet is a hardcoded `USE_TESTNET` flag in `yolo/hl_utils.py`, not an env var.
+Secrets are loaded via `python-dotenv` from a `.env` file (gitignored): `HYPERLIQUID_PK` / `HYPERLIQUID_VAULT` (or the `_TESTNET_` variants), `GOOGLE_CREDENTIALS_FILE`, `SPREADSHEET_ID`, `RW_API_KEY`.
+
+Non-secret settings come from env vars parsed by `yolo/config.py:Config.from_env()`: `HL_ENV` (`mainnet`|`testnet`), `WEIGHT_SOURCE` (`sheet`|`api`), `DATA_DIR` (a local dir or fsspec URL), `LOG_LEVEL`, `MIN_TRADE_USD`, `MAX_BATCHES`, `GTC_AFTER_BATCHES`, `FILL_WAIT_ATTEMPTS`, `FILL_WAIT_SECONDS`. Defaults reproduce the previous behaviour. Logs go to stdout only.
 
 ## Architecture
 
-Almost all logic lives in the `Yolo` class in `yolo/model.py`, which owns three external connections set up in `__init__`: Hyperliquid (via `yolo/hl_utils.py:setup_hl`), Google Sheets (`google-api-python-client`), and a `requests.Session` for the RobotWealth API.
+`yolo/factory.py:build_yolo()` wires the real clients and returns a `Yolo` (`yolo/model.py`), which only places orders and orchestrates a run. Its collaborators are injected, so tests use fakes:
 
-**Two weight sources coexist mid-refactor** (see recent commit history — "start refactor to get weights from API instead of helper spreadsheet"):
+- `HLAccount` (`yolo/hl_account.py`) — Hyperliquid address/info/exchange plus positions and balance helpers.
+- `WeightSource` (`yolo/weights.py` protocol) — supplies per-coin trades (`prepare`, `sync`, `get_trades`, `more_trades_to_be_done`, `close`). Two implementations, selected by `WEIGHT_SOURCE`:
+  - `SheetWeights` (`yolo/sheet.py`): the Google Sheet "YTH" (YOLO Trading Helper) `Trades` tab, one row per coin (rows 15–24, mapped by `ROW_MAP`). `sync()` writes HL positions/balance into the sheet; `get_trades()` reads the targets back.
+  - `ApiWeights` (`yolo/api_weights.py`): pulls factor data from `https://api.robotwealth.com/v1/yolo/` into `data_api/history_unrounded.parquet` and computes the vol-scaled target trades locally in `build_weights_df()`.
+- `Reporter` (`yolo/reporting.py`) — orders/fills/summary CSVs under `data/`.
+- `Store` (`yolo/store.py`) — keyed file storage for those CSV/parquet/JSON files, local or object storage via fsspec.
+- `yolo/domain.py` — `ROW_MAP`, `Order`, `OscillationDetected` and other shared constants.
 
-- **Legacy (spreadsheet-driven)**: a Google Sheet referred to as "YTH" (YOLO Trading Helper) has a `Trades` tab with one row per coin (rows 15–24, mapped by `ROW_MAP`). `get_yth_data()` reads target trades/arrival prices from it; `create_orders()`/`create_orders_batch()` place orders sized from those values; `update_yth_positions()`/`update_yth_balances()` write current HL positions/balance back into the sheet. `do_yolo_orders()` loops batches until `more_trades_to_be_done()` is false, then calls `report()`/`report_stats()`, which write CSVs into `data/`.
-- **New (API-driven)**: `save_api_data()`/`get_latest_historical()` pull weights/volatilities/historical factor data from `https://api.robotwealth.com/v1/yolo/`, which accumulate into `data_api/history.parquet` via `update_history()`. `build_weights_df()` combines momentum/trend/carry into a vol-scaled target weight per coin and computes the required trade size entirely locally (no sheet involved).
-
-When touching order-sizing or rebalance logic, check which of these two paths is actually in use — `do_yolo()` (the `yolo-run` entry point) currently drives the legacy spreadsheet path.
+`Yolo.do_yolo_orders()` loops batches until the weight source reports no trades above the minimum, aborting after `MAX_BATCHES`, then writes the reports.
 
 Other modules:
 - `yolo/hl_utils.py` — `setup_hl()` builds the Hyperliquid `Info`/`Exchange` objects from the env vars above and sanity-checks the account has nonzero equity before returning.
 - `yolo/hacked_hl.py` — a patched copy of the hyperliquid-python-sdk's `Info`/`Exchange` (`HackedInfo`/`HackedExchange`) with defensive handling for malformed testnet `spot_meta` responses. Only used by `examples/example_utils.py`, not by the main bot.
 - `examples/` — a vendored copy of the upstream `hyperliquid-python-sdk` example scripts, kept for reference; not part of the `yolo` package.
-- `data/` and `data_api/` — generated/cached CSVs, JSON snapshots, and the accumulated `history.parquet`; treat as output, not source.
+- `data/` and `data_api/` — generated/cached CSVs, JSON snapshots, and the accumulated `history_unrounded.parquet`; treat as output, not source.
 - `incidents/` — dated post-mortem notes for production issues (e.g. `zec_loop_2026-07-23`).
 - `notes/` — scratch notes and a Nautilus Trader migration sketch (`nautilus.md`); globally gitignored, so don't assume its contents are tracked.
 
-Coins currently traded (from `ROW_MAP` in `yolo/model.py`): ADA, BNB, BTC, DOGE, ETH, HYPE, SOL, TRX, XRP, ZEC.
+Coins currently traded (from `ROW_MAP` in `yolo/domain.py`): ADA, BNB, BTC, DOGE, ETH, HYPE, SOL, TRX, XRP, ZEC.
 
 ## Status records
 

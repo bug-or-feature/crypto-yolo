@@ -2,7 +2,7 @@ import json
 
 import pandas as pd
 
-from yolo.model import Yolo
+from yolo.api_weights import HISTORY_KEY, ApiWeights
 
 
 class FakeResponse:
@@ -11,7 +11,7 @@ class FakeResponse:
 
 
 class TestGetLatestHistorical:
-    def test_renames_columns_and_sets_index(self, yolo_instance, monkeypatch):
+    def test_renames_columns_and_sets_index(self, api_weights, monkeypatch):
         monkeypatch.setenv("RW_API_KEY", "test-key")
         payload = {
             "data": [
@@ -43,9 +43,9 @@ class TestGetLatestHistorical:
             captured_urls.append(url)
             return FakeResponse(json.dumps(payload))
 
-        monkeypatch.setattr(yolo_instance._session, "get", fake_get)
+        monkeypatch.setattr(api_weights.session, "get", fake_get)
 
-        weights_df = yolo_instance.get_latest_historical(days=1)
+        weights_df = api_weights.get_latest_historical(days=1)
 
         assert list(weights_df.index.names) == ["date", "ticker"]
         row = weights_df.loc[("2026-08-01", "ADAUSDT")]
@@ -59,19 +59,16 @@ class TestGetLatestHistorical:
 
 
 class TestSaveApiData:
-    def test_writes_data_payload_to_json_file(
-        self, yolo_instance, monkeypatch, tmp_path
-    ):
+    def test_writes_data_payload_to_json_file(self, api_weights, monkeypatch, tmp_path):
         monkeypatch.setenv("RW_API_KEY", "test-key")
         monkeypatch.chdir(tmp_path)
-        (tmp_path / "data_api").mkdir()
 
         payload = {"data": [{"foo": "bar"}], "success": True, "last_updated": "x"}
         monkeypatch.setattr(
-            yolo_instance._session, "get", lambda url: FakeResponse(json.dumps(payload))
+            api_weights.session, "get", lambda url: FakeResponse(json.dumps(payload))
         )
 
-        yolo_instance.save_api_data("weights")
+        api_weights.save_api_data("weights")
 
         written_files = list((tmp_path / "data_api").glob("weights_*.json"))
         assert len(written_files) == 1
@@ -95,10 +92,10 @@ class TestUpdateHistory:
             },
             index=index,
         )
-        df.to_parquet(tmp_path / "data_api" / "history_unrounded.parquet")
+        df.to_parquet(tmp_path / HISTORY_KEY)
         return df
 
-    def test_appends_new_date(self, yolo_instance, monkeypatch, tmp_path):
+    def test_appends_new_date(self, api_weights, monkeypatch, tmp_path):
         monkeypatch.chdir(tmp_path)
         self._write_history(tmp_path, [("2026-08-01", "ADAUSDT")])
 
@@ -117,25 +114,23 @@ class TestUpdateHistory:
             index=new_index,
         )
         monkeypatch.setattr(
-            Yolo, "get_unrounded_historical", lambda self, days: new_row
+            ApiWeights, "get_unrounded_historical", lambda self, days: new_row
         )
 
-        yolo_instance.update_history()
+        api_weights.update_history()
 
-        result = pd.read_parquet(tmp_path / "data_api" / "history_unrounded.parquet")
-        assert len(result) == 2
+        assert len(pd.read_parquet(tmp_path / HISTORY_KEY)) == 2
 
     def test_duplicate_date_is_caught_and_history_unchanged(
-        self, yolo_instance, monkeypatch, tmp_path
+        self, api_weights, monkeypatch, tmp_path
     ):
         monkeypatch.chdir(tmp_path)
         original = self._write_history(tmp_path, [("2026-08-01", "ADAUSDT")])
 
         monkeypatch.setattr(
-            Yolo, "get_unrounded_historical", lambda self, days: original
+            ApiWeights, "get_unrounded_historical", lambda self, days: original
         )
 
-        yolo_instance.update_history()
+        api_weights.update_history()
 
-        result = pd.read_parquet(tmp_path / "data_api" / "history_unrounded.parquet")
-        assert len(result) == len(original)
+        assert len(pd.read_parquet(tmp_path / HISTORY_KEY)) == len(original)

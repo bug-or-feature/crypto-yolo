@@ -1,6 +1,8 @@
 from datetime import UTC, datetime
 
-from yolo.model import MAX_SIDE_REVERSALS, Order, OscillationDetected, Yolo
+from yolo.domain import MAX_SIDE_REVERSALS, Order, OscillationDetected
+from yolo.model import Yolo
+from yolo.reporting import Reporter
 
 
 class TestTextSide:
@@ -53,7 +55,7 @@ class TestSetTimeForOrder:
 
 
 class TestBuildOrdersDf:
-    def test_shape_and_sort_order(self, yolo_instance):
+    def test_shape_and_sort_order(self):
         orders = [
             Order(
                 coin="BTC",
@@ -77,7 +79,7 @@ class TestBuildOrdersDf:
             ),
         ]
 
-        orders_df = yolo_instance.build_orders_df(orders)
+        orders_df = Reporter.build_orders_df(orders)
 
         assert orders_df.index.name == "oid"
         assert list(orders_df.index) == [1, 2]

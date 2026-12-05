@@ -2,31 +2,19 @@ import logging
 import os
 
 import eth_account
-from dotenv import load_dotenv
 from eth_account.signers.local import LocalAccount
 from hyperliquid.exchange import Exchange
 from hyperliquid.info import Info
 from hyperliquid.utils.constants import MAINNET_API_URL, TESTNET_API_URL
 
-load_dotenv()
 logger = logging.getLogger("hl_utils")
-# logging.basicConfig(
-#     level=logging.DEBUG,
-#     format='%(asctime)s %(levelname)s %(name)s %(message)s',
-#     datefmt='%Y-%m-%d %H:%M:%S',
-#     handlers=[
-#         logging.StreamHandler(sys.stdout)
-#     ]
-# )
-
-USE_TESTNET = False
 
 
 # from https://github.com/hyperliquid-dex/hyperliquid-python-sdk/blob/master/examples/example_utils.py
-def setup_hl(skip_ws=False, perp_dexs=None):
-    pk_var = "HYPERLIQUID_TESTNET_PK" if USE_TESTNET else "HYPERLIQUID_PK"
-    vault_var = "HYPERLIQUID_TESTNET_VAULT" if USE_TESTNET else "HYPERLIQUID_VAULT"
-    api_url = TESTNET_API_URL if USE_TESTNET else MAINNET_API_URL
+def setup_hl(use_testnet=False, skip_ws=True, perp_dexs=None):
+    pk_var = "HYPERLIQUID_TESTNET_PK" if use_testnet else "HYPERLIQUID_PK"
+    vault_var = "HYPERLIQUID_TESTNET_VAULT" if use_testnet else "HYPERLIQUID_VAULT"
+    api_url = TESTNET_API_URL if use_testnet else MAINNET_API_URL
 
     account: LocalAccount = eth_account.Account.from_key(os.environ[pk_var])
     address = os.environ[vault_var]
@@ -54,7 +42,7 @@ def setup_hl(skip_ws=False, perp_dexs=None):
 
 
 def check_setup():
-    hl_address, hl_info, hl_exchange = setup_hl(skip_ws=True)
+    hl_address, hl_info, hl_exchange = setup_hl()
     print(f"{hl_address=}")
     print(f"{hl_info=}")
     print(f"{hl_exchange=}")

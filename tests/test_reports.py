@@ -60,7 +60,7 @@ class TestGetHistoricOrders:
             "status": "resting",
         }
 
-        yolo_instance.hl_info = FakeHLInfo(
+        yolo_instance.hl.info = FakeHLInfo(
             historical_orders_result=[
                 in_date_resting,
                 in_date_canceled,
@@ -69,7 +69,7 @@ class TestGetHistoricOrders:
             ]
         )
 
-        orders = yolo_instance.get_historic_orders(date="2026-08-01")
+        orders = yolo_instance.reporter.get_historic_orders("2026-08-01")
 
         assert len(orders) == 1
         assert orders[0].coin == "BTC"
@@ -88,10 +88,10 @@ class TestGetHistoricOrders:
             },
             "status": "resting",
         }
-        yolo_instance.hl_info = FakeHLInfo(historical_orders_result=[in_date])
+        yolo_instance.hl.info = FakeHLInfo(historical_orders_result=[in_date])
 
-        orders = yolo_instance.get_historic_orders(
-            date=datetime(2026, 8, 1, tzinfo=UTC)
+        orders = yolo_instance.reporter.get_historic_orders(
+            datetime(2026, 8, 1, tzinfo=UTC)
         )
 
         assert len(orders) == 1
@@ -131,11 +131,11 @@ class TestReport:
             "oid": 1,
         }
 
-        yolo_instance.hl_info = FakeHLInfo(
+        yolo_instance.hl.info = FakeHLInfo(
             historical_orders_result=[historic_order], user_fills_result=[fill]
         )
 
-        yolo_instance.report(write_csv=True)
+        yolo_instance.reporter.report(write_csv=True)
 
         datestamp = today.strftime("%Y-%m-%d")
         orders_path = tmp_path / "data" / f"yolo_orders_{datestamp}.csv"
@@ -205,7 +205,7 @@ class TestReportStats:
         )
         fills_df.to_csv(tmp_path / "data" / f"yolo_fills_{datestamp}.csv", index=False)
 
-        yolo_instance.report_stats(datestamp=datestamp, write_csv=True)
+        yolo_instance.reporter.report_stats(datestamp=datestamp, write_csv=True)
 
         summary_path = tmp_path / "data" / f"yolo_summary_{datestamp}.csv"
         assert summary_path.exists()

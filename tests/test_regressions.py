@@ -3,8 +3,10 @@ from datetime import UTC, datetime, timedelta
 import pytest
 import requests
 
-from tests.conftest import FakeHLExchange, FakeHLInfo, FakeSheets
-from yolo.model import ROW_MAP, Yolo
+from tests.conftest import FakeHLExchange, FakeHLInfo, FakeSheets, FakeWeights
+from yolo.domain import ROW_MAP
+from yolo.model import Yolo
+from yolo.sheet import SheetWeights
 
 
 class RunawayLoop(Exception):
@@ -23,39 +25,34 @@ class LimitedExchange(FakeHLExchange):
 
 
 def _btc_only_trades(trade_val, trade):
-    def _get(self):
-        return {
-            c: {
-                "arrival_price": 1.0,
-                "position": 0.0,
-                "trade": trade if c == "BTC" else 0.0,
-                "trade_val": trade_val if c == "BTC" else 0.0,
-            }
-            for c in ROW_MAP
+    return {
+        c: {
+            "arrival_price": 1.0,
+            "position": 0.0,
+            "trade": trade if c == "BTC" else 0.0,
+            "trade_val": trade_val if c == "BTC" else 0.0,
         }
-
-    return _get
+        for c in ROW_MAP
+    }
 
 
 @pytest.mark.xfail(
     strict=True, reason="zero-size rounding loop, incidents/zec_loop_2026-07-23"
 )
 def test_trade_above_minimum_value_but_rounding_to_zero_size_sends_no_order(
-    yolo_instance, monkeypatch
+    yolo_instance,
 ):
-    monkeypatch.setattr(
-        Yolo, "get_yth_data", _btc_only_trades(trade_val=50.0, trade=0.00001)
-    )
+    yolo_instance.weights = FakeWeights(_btc_only_trades(50.0, 0.00001))
     error_result = {
         "status": "ok",
         "response": {"data": {"statuses": [{"error": "Order has zero size."}]}},
     }
-    yolo_instance.hl_info = FakeHLInfo(all_mids={"BTC": "60000"})
-    yolo_instance.hl_exchange = LimitedExchange(default_order_result=error_result)
+    yolo_instance.hl.info = FakeHLInfo(all_mids={"BTC": "60000"})
+    yolo_instance.hl.exchange = LimitedExchange(default_order_result=error_result)
 
     yolo_instance.create_orders(skip=[c for c in ROW_MAP if c != "BTC"])
 
-    assert yolo_instance.hl_exchange.order_calls == []
+    assert yolo_instance.hl.exchange.order_calls == []
 
 
 @pytest.mark.xfail(
@@ -68,33 +65,24 @@ def test_create_orders_batch_propagates_unexpected_errors(yolo_instance, monkeyp
         raise ValueError("boom")
 
     monkeypatch.setattr(Yolo, "create_orders", _boom)
-    yolo_instance.hl_info = FakeHLInfo(
-        open_orders_result=[],
-        user_state={"marginSummary": {"accountValue": "10000"}, "assetPositions": []},
-        spot_user_state={"balances": [{"coin": "USDC", "total": "10000"}]},
-    )
-    yolo_instance.sheets = FakeSheets()
-    yolo_instance.ss_id = "test-sheet-id"
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="boom"):
         yolo_instance.create_orders_batch(skip=[])
 
 
-class TestWaitForYthReady:
-    def _stale_sheet(self, yolo_instance):
+class TestWaitForReady:
+    def _stale_sheet(self, sheet_weights):
         stale = (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%d")
-        yolo_instance.sheets = FakeSheets(data={"Trades!Q2:Q5": [[stale]]})
-        yolo_instance.ss_id = "test-sheet-id"
+        sheet_weights.sheets = FakeSheets(data={"Trades!Q2:Q5": [[stale]]})
 
-    def test_returns_immediately_when_sheet_refreshed_today(self, yolo_instance):
+    def test_returns_immediately_when_sheet_refreshed_today(self, sheet_weights):
         today = datetime.now(UTC).strftime("%Y-%m-%d")
-        yolo_instance.sheets = FakeSheets(data={"Trades!Q2:Q5": [[today]]})
-        yolo_instance.ss_id = "test-sheet-id"
+        sheet_weights.sheets = FakeSheets(data={"Trades!Q2:Q5": [[today]]})
 
-        yolo_instance.wait_for_yth_ready()
+        sheet_weights.wait_for_ready()
 
-    def test_triggers_refresh_until_sheet_is_current(self, yolo_instance, monkeypatch):
-        self._stale_sheet(yolo_instance)
+    def test_triggers_refresh_until_sheet_is_current(self, sheet_weights, monkeypatch):
+        self._stale_sheet(sheet_weights)
         today = datetime.now(UTC).strftime("%Y-%m-%d")
         triggers = []
 
@@ -102,15 +90,15 @@ class TestWaitForYthReady:
             triggers.append(1)
             self.sheets.data["Trades!Q2:Q5"] = [[today]]
 
-        monkeypatch.setattr(Yolo, "trigger_yth_refresh", _trigger)
+        monkeypatch.setattr(SheetWeights, "trigger_refresh", _trigger)
 
-        yolo_instance.wait_for_yth_ready()
+        sheet_weights.wait_for_ready()
 
         assert len(triggers) == 1
 
-    @pytest.mark.xfail(strict=True, reason="wait_for_yth_ready has no timeout")
-    def test_gives_up_when_sheet_never_refreshes(self, yolo_instance, monkeypatch):
-        self._stale_sheet(yolo_instance)
+    @pytest.mark.xfail(strict=True, reason="wait_for_ready has no timeout")
+    def test_gives_up_when_sheet_never_refreshes(self, sheet_weights, monkeypatch):
+        self._stale_sheet(sheet_weights)
         triggers = []
 
         def _trigger(self):
@@ -118,20 +106,19 @@ class TestWaitForYthReady:
             if len(triggers) > 50:
                 raise RunawayLoop("sheet refresh retried without end")
 
-        monkeypatch.setattr(Yolo, "trigger_yth_refresh", _trigger)
+        monkeypatch.setattr(SheetWeights, "trigger_refresh", _trigger)
 
         with pytest.raises(TimeoutError):
-            yolo_instance.wait_for_yth_ready()
+            sheet_weights.wait_for_ready()
 
 
 class TestApiErrorStatus:
     @pytest.mark.xfail(strict=True, reason="API status codes are not checked")
     def test_save_api_data_raises_on_http_error(
-        self, yolo_instance, monkeypatch, tmp_path
+        self, api_weights, monkeypatch, tmp_path
     ):
         monkeypatch.setenv("RW_API_KEY", "test-key")
         monkeypatch.chdir(tmp_path)
-        (tmp_path / "data_api").mkdir()
 
         class ErrorResponse:
             status_code = 500
@@ -140,7 +127,7 @@ class TestApiErrorStatus:
             def raise_for_status(self):
                 raise requests.HTTPError("500 Server Error")
 
-        monkeypatch.setattr(yolo_instance._session, "get", lambda url: ErrorResponse())
+        monkeypatch.setattr(api_weights.session, "get", lambda url: ErrorResponse())
 
         with pytest.raises(requests.HTTPError):
-            yolo_instance.save_api_data("weights")
+            api_weights.save_api_data("weights")

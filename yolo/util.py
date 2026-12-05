@@ -1,6 +1,12 @@
+from datetime import UTC, datetime
+
 import pandas as pd
 
 from yolo import logger
+
+
+def utc_now() -> datetime:
+    return datetime.now(UTC)
 
 
 def print_full(x):

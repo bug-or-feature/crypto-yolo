@@ -1,228 +1,203 @@
-import json
-import logging
+import argparse
 import sys
-from datetime import UTC, datetime
+from collections.abc import Sequence
+from contextlib import contextmanager
+from datetime import datetime
 
 import pandas as pd
 from dotenv import load_dotenv
 
 from yolo import logger
-from yolo.model import Order, Yolo, direction_category
+from yolo.api_weights import ApiWeights
+from yolo.config import WEIGHT_SOURCES, Config
+from yolo.domain import direction_category
+from yolo.factory import build_yolo
+from yolo.logging_setup import configure_logging
+from yolo.model import Yolo
 from yolo.util import print_full
 
-LOG_DIR = "/Users/ageach/Documents/logs/yolo"
 
-now = datetime.now(UTC)
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S",
-    handlers=[
-        logging.FileHandler(f"{LOG_DIR}/yolo_{now.strftime('%Y-%m-%d')}.log"),
-        logging.StreamHandler(sys.stdout),
-    ],
-)
-
-load_dotenv()
+@contextmanager
+def yolo_session(config: Config, **kwargs):
+    yolo = build_yolo(config, **kwargs)
+    try:
+        yield yolo
+    finally:
+        yolo.shutdown()
 
 
-def manual_order(coin="BTC", size=0.0001, side="B", tif="Alo"):
-    yolo = Yolo(init_google=False)
-    yolo.do_manual_order(coin=coin, raw_size=size, side=side, tif=tif)
+def cmd_run(config: Config, args):
+    with yolo_session(config, source=args.source) as yolo:
+        yolo.start()
+        yolo.do_yolo_orders(skip=args.skip)
 
 
-def update_only():
-    yolo = Yolo()
-    yolo.update_yth_balances(yolo.get_hl_balance())
-    yolo.update_yth_positions()
-    yolo.shutdown()
+def cmd_positions(config: Config, args):
+    with yolo_session(config, source="sheet", ensure_update=False) as yolo:
+        if args.coin:
+            yolo.weights.update_position_for_coin(args.coin)
+        else:
+            yolo.weights.sync()
 
 
-def update_sheet_position_for_coin(coin):
-    yolo = Yolo(ensure_update=False)
-    yolo.update_yth_position_for_coin(coin)
+def cmd_trades(config: Config, args):
+    with yolo_session(config, source=args.source, ensure_update=False) as yolo:
+        df = pd.DataFrame.from_dict(yolo.weights.get_trades(), orient="index")
+        df["side"] = df["trade"].map(direction_category)
+        df["trade"] = abs(df["trade"])
+        df["trade_val"] = abs(df["trade_val"])
+        print_full(df)
 
 
-def pre_report():
-    yolo = Yolo(ensure_update=False)
-    df = pd.DataFrame.from_dict(yolo.get_yth_data(), orient="index")
-    # df["side"] = df.where(df['trade'] < 0.0, 'B', 'A')
-    df["side"] = df["trade"].map(direction_category)
-    df["trade"] = abs(df["trade"])
-    df["trade_val"] = abs(df["trade_val"])
-    print_full(df)
-    yolo.shutdown()
+def cmd_report(config: Config, args):
+    with yolo_session(config, with_weights=False) as yolo:
+        yolo.reporter.report(write_csv=True)
 
 
-def do_yolo():
-    yolo = Yolo(init_google=True, init_rwapi=False)
-    # yolo = Yolo(init_google=False, init_rwapi=True)
-    # yolo = Yolo(ensure_update=False)
-    yolo.do_yolo_orders()
-    # yolo.do_yolo_orders(skip=["DOGE"])
-    # yolo.do_yolo_orders(skip=["ADA","AVAX", "BNB", "BTC", "DOGE", "ETH", "LINK", "SOL", "TRX", "XRP"])
-    yolo.shutdown()
+def cmd_stats(config: Config, args):
+    with yolo_session(config, with_weights=False) as yolo:
+        yolo.reporter.report_stats(datestamp=args.date, write_csv=True)
 
 
-def recent_fills(start_time=None, end_time=None):
-    yolo = Yolo(ensure_update=False)
-    df = yolo.get_recent_fills(start_time=start_time, end_time=end_time)
-    print_full(df)
-    df.to_csv("data/yolo_fills_TEST.csv")
-    yolo.shutdown()
+def cmd_fills(config: Config, args):
+    with yolo_session(config, with_weights=False) as yolo:
+        df = yolo.reporter.get_recent_fills(start_time=args.start, end_time=args.end)
+        print_full(df)
 
 
-def order_status_by_oid(oid):
-    yolo = Yolo(ensure_update=False)
-    order_status = yolo.hl_info.query_order_by_oid(yolo.hl_address, oid)
-    logger.info(f"order_status for {oid}: {order_status}")
-    yolo.shutdown()
+def cmd_historic_orders(config: Config, args):
+    with yolo_session(config, with_weights=False) as yolo:
+        print_full(pd.DataFrame(yolo.reporter.get_historic_orders(args.date)))
 
 
-def test_build_df_from_orders():
-    yolo = Yolo(ensure_update=False)
-    orders = [
-        Order(coin="ADA", side="B", size=88.0, limit_price=0.66854, tif="Alo", oid="1"),
-        Order(coin="AVAX", size=2.57, side="A", limit_price=20.718, tif="Alo", oid="2"),
-        Order(coin="BNB", size=0.086, side="A", limit_price=1118.7, tif="Alo", oid="3"),
-        Order(
-            coin="BTC", size=0.0034, side="B", limit_price=110850.0, tif="Alo", oid="4"
-        ),
-    ]
-    df = yolo.build_orders_df(orders)
-    print_full(df)
-    # df.to_csv(f"data/yolo_orders_TEST.csv")
+def cmd_order_status(config: Config, args):
+    with yolo_session(config, with_weights=False) as yolo:
+        status = yolo.hl.info.query_order_by_oid(yolo.hl.address, args.oid)
+        logger.info(f"order_status for {args.oid}: {status}")
 
 
-def do_reports():
-    yolo = Yolo(ensure_update=False)
-    yolo.report(write_csv=True)
-    yolo.shutdown()
+def cmd_manual_order(config: Config, args):
+    with yolo_session(config, with_weights=False) as yolo:
+        yolo.do_manual_order(
+            coin=args.coin, raw_size=args.size, side=args.side, tif=args.tif
+        )
 
 
-def do_report_stats(datestamp=None):
-    yolo = Yolo(ensure_update=False)
-    yolo.report_stats(datestamp=datestamp, write_csv=True)
-    yolo.shutdown()
-    yolo.shutdown()
+def _api_weights(yolo: Yolo) -> ApiWeights:
+    assert isinstance(yolo.weights, ApiWeights)
+    return yolo.weights
 
 
-def save_api_files():
-    yolo = Yolo(perform_init=False)
-    yolo.save_api_data("weights")
-    yolo.save_api_data("volatilities")
-    yolo.save_api_data("historical")
+def cmd_update_history(config: Config, args):
+    with yolo_session(config, source="api") as yolo:
+        _api_weights(yolo).update_history()
 
 
-def check_historical_date():
-    yolo = Yolo(perform_init=False)
-    hist = yolo.save_api_data("historical")
-    print(hist["data"][0]["date"])
+def cmd_write_history(config: Config, args):
+    with yolo_session(config, source="api") as yolo:
+        print_full(_api_weights(yolo).write_unrounded_history(days=args.days).tail(20))
 
 
-def check_weights_df(hl_balance: float | None = None):
-    yolo = Yolo(init_google=False, init_rwapi=True, ensure_update=False)
-    # yolo = Yolo(perform_init=False)
-    weights = yolo.build_weights_df(hl_balance=hl_balance)
-    print_full(weights)
+def cmd_save_api(config: Config, args):
+    with yolo_session(config, source="api") as yolo:
+        for endpoint in ("weights", "volatilities", "historical"):
+            _api_weights(yolo).save_api_data(endpoint)
 
 
-def write_yolo_history():
-    history = {}
-    with open("data_api/historical_2026-11-24.json") as file:
-        history = json.load(file)
-    history_df = pd.DataFrame.from_dict(history)
-    history_df.set_index(["date", "ticker"], inplace=True)
-    history_df.rename(
-        columns={
-            "arrival_price": "price",
-            "carry_megafactor": "carry",
-            "combo_weight": "combo",
-            "ewma_volatility": "vol",
-            "momentum_megafactor": "momentum",
-            "trend_megafactor": "trend",
-        },
-        inplace=True,
-    )
-    history_df = history_df.round(
-        {
-            "price": 2,
-            "momentum": 3,
-            "trend": 3,
-            "carry": 3,
-            "combo": 3,
-            "vol": 3,
-        }
-    )
-    history_df = history_df.loc[
-        :, ["price", "momentum", "trend", "carry", "vol", "combo"]
-    ]
-    history_df = history_df.sort_values(["date", "ticker"])
-    history_df.to_parquet("data_api/history.parquet", engine="pyarrow", index=True)
-    # print_full(history_df.head(20))
-    # print_full(history_df.tail(20))
+def cmd_weights(config: Config, args):
+    with yolo_session(config, source="api") as yolo:
+        print_full(_api_weights(yolo).build_weights_df())
 
 
-def read_yolo_history():
-    history_df = pd.read_parquet("data_api/history.parquet", engine="pyarrow")
-    print_full(history_df.head(20))
-    print_full(history_df.tail(20))
+def cmd_compare(config: Config, args):
+    sheet = build_yolo(config, source="sheet", ensure_update=False)
+    api = build_yolo(config, source="api")
+    try:
+        sheet_df = pd.DataFrame.from_dict(sheet.weights.get_trades(), orient="index")
+        api_df = pd.DataFrame.from_dict(api.weights.get_trades(), orient="index")
+        both = sheet_df.join(api_df, lsuffix="_sheet", rsuffix="_api", how="outer")
+        print_full(both)
+    finally:
+        sheet.shutdown()
+        api.shutdown()
 
 
-def update_yolo_history():
-    yolo = Yolo(init_google=False)
-    yolo.update_history()
+def _datetime(value: str) -> datetime:
+    return datetime.fromisoformat(value)
 
 
-def write_unrounded_history(days=10):
-    yolo = Yolo(init_google=False)
-    print_full(yolo.write_unrounded_history(days=days).tail(20))
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="yolo", description="YOLO trading bot")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    def add(name, func, help_text):
+        p = sub.add_parser(name, help=help_text)
+        p.set_defaults(func=func)
+        return p
+
+    p = add("run", cmd_run, "run a full rebalance cycle")
+    p.add_argument("--source", choices=WEIGHT_SOURCES, help="override WEIGHT_SOURCE")
+    p.add_argument("--skip", nargs="*", default=[], help="coins to leave untouched")
+
+    p = add("positions", cmd_positions, "push HL positions/balances to the sheet")
+    p.add_argument("--coin", help="only update this coin's position")
+
+    p = add("trades", cmd_trades, "print the current trade targets")
+    p.add_argument("--source", choices=WEIGHT_SOURCES, help="override WEIGHT_SOURCE")
+
+    add("report", cmd_report, "write today's orders and fills CSVs")
+
+    p = add("stats", cmd_stats, "write the daily summary CSV")
+    p.add_argument("--date", help="YYYY-MM-DD, default today")
+
+    p = add("fills", cmd_fills, "print recent fills")
+    p.add_argument("--start", type=_datetime)
+    p.add_argument("--end", type=_datetime)
+
+    p = add("historic-orders", cmd_historic_orders, "print a day's orders")
+    p.add_argument("--date", help="YYYY-MM-DD, default today")
+
+    p = add("order-status", cmd_order_status, "look up an order by id")
+    p.add_argument("oid", type=int)
+
+    p = add("manual-order", cmd_manual_order, "place a single limit order")
+    p.add_argument("coin")
+    p.add_argument("size", type=float)
+    p.add_argument("--side", choices=["B", "A"], default="B")
+    p.add_argument("--tif", default="Alo")
+
+    add("update-history", cmd_update_history, "append the latest API history")
+
+    p = add("write-history", cmd_write_history, "rebuild history from the API")
+    p.add_argument("--days", type=int, default=10)
+
+    add("save-api", cmd_save_api, "snapshot the API endpoints to JSON")
+    add("weights", cmd_weights, "print the API-derived weights table")
+    add("compare", cmd_compare, "compare sheet vs API trade targets")
+
+    return parser
 
 
-def get_historic():
-    yolo = Yolo(ensure_update=False)
-    historic_orders = yolo.get_historic_orders()
-    print(historic_orders)
+def main(argv: Sequence[str] | None = None) -> int:
+    load_dotenv()
+    args = build_parser().parse_args(argv)
+    config = Config.from_env()
+    configure_logging(config.log_level)
+    try:
+        args.func(config, args)
+    except Exception:
+        logger.exception(f"yolo {args.command} failed")
+        return 1
+    return 0
 
 
-def compare_trade_sources():
-    yolo = Yolo(init_google=True, init_rwapi=True, ensure_update=False)
-    # yolo = Yolo(perform_init=False)
-    # weights = yolo.build_weights_df()
-    print_full(yolo._google_state_df)
-    # print_full(yolo._rw_state_df)
+def run() -> None:
+    sys.exit(main(["run"]))
+
+
+def positions() -> None:
+    sys.exit(main(["positions"]))
 
 
 if __name__ == "__main__":
-    # manual_order(coin="BTC", size=0.0019, side="B")
-    # manual_order(coin="HYPE", size=0.4, side="A", tif="Alo")
-    # manual_order(coin="BTC", size=0.002, side="A", tif="Alo")
-    # update_sheet_positions()
-    # update_sheet_position_for_coin("SOL")
-    # do_balances()
-    do_yolo()
-    # do_reports()
-    # do_report_stats()
-    # do_report_stats(datestamp=datetime(2026, 1, 15).strftime("%Y-%m-%d"))
-    # recent_fills()
-    # recent_fills(
-    #     start_time=datetime(2026, 1, 15, hour=9),
-    #     end_time=datetime(2026, 1, 15, hour=12)
-    # )
-    # test_build_df_from_orders()
-    # pre_report()
-    # test_report_stats()
-    # test_initial_state()
-    # test_build_df_from_orders()
-    # order_status_by_oid(238394154478)
-    # build_order_list_by_id([256653814187])
-    # check_weights_df()
-    # check_weights_df(hl_balance=5749.00)
-    # save_api_files()
-    # write_yolo_history()
-    # read_yolo_history()
-    # update_yolo_history()
-    # check_historical_date()
-    # get_historic()
-    # compare_trade_sources()
-    # write_unrounded_history()
+    sys.exit(main())

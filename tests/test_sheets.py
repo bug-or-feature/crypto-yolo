@@ -1,46 +1,33 @@
 from googleapiclient.errors import HttpError
 
 from tests.conftest import FakeSheets
+from yolo.hl_account import HLAccount
+
+ADA_ROW = [
+    "ADA",
+    "0.65",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    1234.56,
+    "",
+    "",
+    "10.5",
+    "150.25",
+]
+UNKNOWN_ROW = ["FOO", "1.0", "", "", "", "", "", "", "100", "", "", "5", "5"]
 
 
-class TestGetYthData:
-    def test_parses_known_coins_and_skips_unknown(self, yolo_instance):
-        ada_row = [
-            "ADA",
-            "0.65",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            1234.56,
-            "",
-            "",
-            "10.5",
-            "150.25",
-        ]
-        unknown_row = [
-            "FOO",
-            "1.0",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "",
-            "100",
-            "",
-            "",
-            "5",
-            "5",
-        ]
-        yolo_instance.sheets = FakeSheets(
-            data={"Trades!A15:M24": [ada_row, unknown_row]}
+class TestGetTrades:
+    def test_parses_known_coins_and_skips_unknown(self, sheet_weights):
+        sheet_weights.sheets = FakeSheets(
+            data={"Trades!A15:M24": [ADA_ROW, UNKNOWN_ROW]}
         )
-        yolo_instance.ss_id = "test-sheet-id"
 
-        data = yolo_instance.get_yth_data()
+        data = sheet_weights.get_trades()
 
         assert "FOO" not in data
         assert data["ADA"]["arrival_price"] == 0.65
@@ -50,47 +37,58 @@ class TestGetYthData:
 
 
 class TestMoreTradesToBeDone:
-    def test_true_when_a_trade_exceeds_minimum(self, yolo_instance):
-        yolo_instance.sheets = FakeSheets(
+    def test_true_when_a_trade_exceeds_minimum(self, sheet_weights):
+        sheet_weights.sheets = FakeSheets(
             data={"Trades!M15:M24": [["5"], ["15"], ["-2"]]}
         )
-        yolo_instance.ss_id = "test-sheet-id"
-        assert yolo_instance.more_trades_to_be_done() is True
+        assert sheet_weights.more_trades_to_be_done(10.0) is True
 
-    def test_false_when_all_trades_below_minimum(self, yolo_instance):
-        yolo_instance.sheets = FakeSheets(
+    def test_false_when_all_trades_below_minimum(self, sheet_weights):
+        sheet_weights.sheets = FakeSheets(
             data={"Trades!M15:M24": [["5"], ["-9"], ["0"]]}
         )
-        yolo_instance.ss_id = "test-sheet-id"
-        assert yolo_instance.more_trades_to_be_done() is False
+        assert sheet_weights.more_trades_to_be_done(10.0) is False
 
 
 class TestGetBalances:
-    def test_rounds_balances_by_coin(self, yolo_instance):
+    def test_rounds_balances_by_coin(self):
         user_state = {
             "balances": [
                 {"coin": "USDC", "total": "123.456"},
                 {"coin": "HYPE", "total": "10"},
             ]
         }
-        balances = yolo_instance.get_balances(user_state)
-        assert balances == {"USDC": 123.46, "HYPE": 10.0}
+        assert HLAccount.balances(user_state) == {"USDC": 123.46, "HYPE": 10.0}
 
 
-class TestUpdateSheetValues:
-    def test_success_updates_store_and_returns_result(self, yolo_instance):
-        yolo_instance.sheets = FakeSheets()
-        yolo_instance.ss_id = "test-sheet-id"
+class TestUpdateValues:
+    def test_success_updates_store_and_returns_result(self, sheet_weights):
+        sheet_weights.sheets = FakeSheets()
 
-        result = yolo_instance.update_sheet_values("B3", [[42]])
+        result = sheet_weights.update_values("B3", [[42]])
 
         assert result["updatedCells"] == 1
-        assert yolo_instance.sheets.data["B3"] == [[42]]
+        assert sheet_weights.sheets.data["B3"] == [[42]]
 
-    def test_http_error_is_caught_and_returned(self, yolo_instance):
-        yolo_instance.sheets = FakeSheets(raise_on={"update"})
-        yolo_instance.ss_id = "test-sheet-id"
+    def test_http_error_is_caught_and_returned(self, sheet_weights):
+        sheet_weights.sheets = FakeSheets(raise_on={"update"})
 
-        result = yolo_instance.update_sheet_values("B3", [[42]])
+        result = sheet_weights.update_values("B3", [[42]])
 
         assert isinstance(result, HttpError)
+
+
+class TestUpdatePositions:
+    def test_writes_only_traded_coins_in_one_batch(self, sheet_weights, hl):
+        hl.info._user_state = {
+            "assetPositions": [
+                {"position": {"coin": "BTC", "szi": "0.5"}},
+                {"position": {"coin": "FOO", "szi": "9"}},
+            ]
+        }
+        sheet_weights.sheets = FakeSheets()
+
+        sheet_weights.update_positions()
+
+        assert sheet_weights.sheets.data == {"I17": [["0.5"]]}
+        assert [c[0] for c in sheet_weights.sheets.calls] == ["batchUpdate"]

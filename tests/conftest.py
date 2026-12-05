@@ -2,7 +2,13 @@ import pandas as pd
 import pytest
 import requests
 
+from yolo.api_weights import ApiWeights
+from yolo.config import Config
+from yolo.hl_account import HLAccount
 from yolo.model import Yolo
+from yolo.reporting import Reporter
+from yolo.sheet import SheetWeights
+from yolo.store import Store
 
 
 @pytest.fixture
@@ -28,28 +34,73 @@ def history_df():
     )
 
 
+SIZE_MAP = {
+    "ADA": 0,
+    "BNB": 3,
+    "BTC": 4,
+    "DOGE": 0,
+    "ETH": 3,
+    "HYPE": 2,
+    "SOL": 2,
+    "TRX": 0,
+    "XRP": 1,
+    "ZEC": 2,
+}
+
+
+class FakeWeights:
+    """In-memory WeightSource with scriptable trades."""
+
+    def __init__(self, trades=None, more_trades=False):
+        self.trades = trades or {}
+        self.more_trades = more_trades
+        self.calls = []
+
+    def prepare(self):
+        self.calls.append("prepare")
+
+    def sync(self):
+        self.calls.append("sync")
+
+    def get_trades(self):
+        self.calls.append("get_trades")
+        return self.trades
+
+    def more_trades_to_be_done(self, min_trade_usd):
+        return self.more_trades
+
+    def close(self):
+        self.calls.append("close")
+
+
 @pytest.fixture
-def yolo_instance():
-    # bypass __init__ so no network/credentials are needed
-    yolo = Yolo.__new__(Yolo)
-    yolo._session = requests.Session()
-    yolo.orders = []
-    yolo.side_history = {}
-    yolo.reversal_counts = {}
-    yolo.hl_address = "0xTestAddress"
-    yolo.size_map = {
-        "ADA": 0,
-        "BNB": 3,
-        "BTC": 4,
-        "DOGE": 0,
-        "ETH": 3,
-        "HYPE": 2,
-        "SOL": 2,
-        "TRX": 0,
-        "XRP": 1,
-        "ZEC": 2,
-    }
-    return yolo
+def hl():
+    return HLAccount(
+        address="0xTestAddress", info=FakeHLInfo(), exchange=FakeHLExchange()
+    )
+
+
+@pytest.fixture
+def yolo_instance(hl):
+    store = Store(".")
+    return Yolo(
+        hl=hl,
+        config=Config(),
+        store=store,
+        reporter=Reporter(hl, store),
+        weights=FakeWeights(),
+        size_map=dict(SIZE_MAP),
+    )
+
+
+@pytest.fixture
+def sheet_weights(hl):
+    return SheetWeights(sheets=FakeSheets(), ss_id="test-sheet-id", hl=hl)
+
+
+@pytest.fixture
+def api_weights(hl):
+    return ApiWeights(hl=hl, session=requests.Session(), store=Store("."))
 
 
 class FakeHLInfo:

@@ -1,6 +1,6 @@
 import pytest
 
-from yolo.model import MAX_SIDE_REVERSALS, OscillationDetected, direction_category
+from yolo.domain import MAX_SIDE_REVERSALS, OscillationDetected, direction_category
 
 
 class TestYolo:
