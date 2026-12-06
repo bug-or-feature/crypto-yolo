@@ -24,6 +24,10 @@ class Config:
     sheet_refresh_attempts: int = 5
     lock_ttl_minutes: int = 120
     dry_run: bool = False
+    shadow_compare: bool = False
+    shadow_tolerance_usd: float = 25.0
+    shadow_tolerance_pct: float = 0.10
+    shadow_required_days: int = 5
     # kill-switches, 0 disables
     max_trade_usd: float = 0.0
     max_total_usd: float = 0.0
@@ -66,6 +70,16 @@ class Config:
             ),
             lock_ttl_minutes=int(env.get("LOCK_TTL_MINUTES", d.lock_ttl_minutes)),
             dry_run=env.get("DRY_RUN", "").lower() in TRUTHY,
+            shadow_compare=env.get("SHADOW_COMPARE", "").lower() in TRUTHY,
+            shadow_tolerance_usd=float(
+                env.get("SHADOW_TOLERANCE_USD", d.shadow_tolerance_usd)
+            ),
+            shadow_tolerance_pct=float(
+                env.get("SHADOW_TOLERANCE_PCT", d.shadow_tolerance_pct)
+            ),
+            shadow_required_days=int(
+                env.get("SHADOW_REQUIRED_DAYS", d.shadow_required_days)
+            ),
             max_trade_usd=float(env.get("MAX_TRADE_USD", d.max_trade_usd)),
             max_total_usd=float(env.get("MAX_TOTAL_USD", d.max_total_usd)),
         )

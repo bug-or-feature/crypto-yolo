@@ -15,6 +15,7 @@ wheels/
 # generated data and logs
 data/
 data_api/
+state/
 htmlcov/
 .coverage
 yolo.log

@@ -11,18 +11,30 @@ An automated trading bot that runs the "YOLO" strategy on Hyperliquid (a perps D
 - Install deps: `uv sync` (uv.lock is present; pyproject uses `flit_core` as the build backend).
   Requires Python 3.14 (see `.python-version`).
 - Console scripts (defined in `pyproject.toml`, installed into `.venv/bin`):
-  - `yolo <command>` → `yolo.cli:main` — argparse CLI; `yolo --help` lists the commands (`run`, `positions`, `trades`, `report`, `stats`, `fills`, `manual-order`, `update-history`, `compare`, ...).
+  - `yolo <command>` → `yolo.cli:main` — argparse CLI; `yolo --help` lists the commands (`run`, `positions`, `trades`, `report`, `stats`, `fills`, `manual-order`, `update-history`, `shadow`, `shadow-status`, ...).
+  - `yolo run` flags: `--source sheet|api` (override `WEIGHT_SOURCE`), `--skip COIN...` (leave coins untouched), `--dry-run` (send and cancel nothing), `--force` (run even if today's run already completed). Previews without trading: `yolo trades --source api`, `yolo shadow --no-record`.
   - `yolo-run` → `yolo.cli:run` — runs a full rebalance cycle (same as `yolo run`).
   - `yolo-pos` → `yolo.cli:positions` — pushes current HL positions/balances to the sheet.
 - Tests: `uv run pytest` (coverage floor is enforced from `pyproject.toml`). Regression tests for past incidents are in `tests/test_regressions.py`; safety behaviour is in `tests/test_safety.py`.
 
 ## Configuration / secrets
 
-Secrets are loaded via `python-dotenv` from a `.env` file (gitignored): `HYPERLIQUID_PK` / `HYPERLIQUID_VAULT` (or the `_TESTNET_` variants), `GOOGLE_CREDENTIALS_FILE`, `SPREADSHEET_ID`, `RW_API_KEY`.
+Secrets are loaded via `python-dotenv` from a `.env` file (gitignored): `HYPERLIQUID_PK` / `HYPERLIQUID_VAULT` (or the `_TESTNET_` variants), `GOOGLE_CREDENTIALS_FILE`, `SPREADSHEET_ID`, `RW_API_KEY`. `.env.example` lists every setting with comments; copy it to `.env`. `HYPERLIQUID_VAULT` must be present even if empty (empty means the key's own address). Don't read or print `.env`.
+
+The RobotWealth API only accepts its key as an `api_key` query parameter (no header option), so the key is in every request URL. It is kept out of logs by re-raising request and HTTP errors without the URL (`ApiWeights._fetch`) and by capping the `urllib3` logger at WARNING in `yolo/logging_setup.py`. Keep it that way: never log the URL or `resp.url`, and don't use `raise_for_status()` on API responses.
 
 Non-secret settings come from env vars parsed by `yolo/config.py:Config.from_env()`: `HL_ENV` (`mainnet`|`testnet`), `WEIGHT_SOURCE` (`sheet`|`api`), `DATA_DIR` (a local dir or fsspec URL), `LOG_LEVEL`, `MIN_TRADE_USD`, `MAX_BATCHES`, `GTC_AFTER_BATCHES`, `FILL_WAIT_ATTEMPTS`, `FILL_WAIT_SECONDS`, `TIMEZONE` (the "today" used for state files, default `UTC`), `MAX_ORDER_ERRORS`, `SHEET_REFRESH_ATTEMPTS`, `LOCK_TTL_MINUTES`. Logs go to stdout only.
 
 Safety settings (all off/unlimited by default): `DRY_RUN` (or `yolo run --dry-run`) logs the orders without sending or cancelling anything, does one batch, and keeps no run marker; `MAX_TRADE_USD` caps a single order's notional and `MAX_TOTAL_USD` caps the notional of all orders in a run (both abort the run when hit; the total counts every order sent, including cancelled and replaced ones, so leave headroom).
+
+## Shadow mode (validating the API source against the sheet)
+
+Set `SHADOW_COMPARE=1` and `yolo run` (sheet source) first computes the API source's trade targets from the same live positions and balance, compares them to the sheet's, and carries on with the sheet's trades. Any failure in the comparison is logged and never fails the live run. `yolo shadow` does the same comparison standalone (`--no-record` prints only).
+
+- `yolo/shadow.py` writes `data/yolo_shadow_<date>.csv` (per coin: price, position, trade value from both sources, diff, reason, and the API's vol/combo/uct/vst weights for locating where the calculations diverge) and upserts a row in `data/shadow_log.csv`.
+- Coins agree if both are under `MIN_TRADE_USD`, or within `SHADOW_TOLERANCE_USD` (25), or on the same side within `SHADOW_TOLERANCE_PCT` (10%) of the larger trade. A day agrees only if every coin does.
+- `yolo shadow-status` shows the log and whether `SHADOW_REQUIRED_DAYS` (5) consecutive calendar days agreed, which is the bar for switching `WEIGHT_SOURCE` to `api`.
+- Pre-checks in the API path: history rows for the day must be unique per ticker, and positions in coins outside `ROW_MAP` are ignored.
 
 ## Runtime safety
 
@@ -41,15 +53,30 @@ Safety settings (all off/unlimited by default): `DRY_RUN` (or `yolo run --dry-ru
   - `ApiWeights` (`yolo/api_weights.py`): pulls factor data from `https://api.robotwealth.com/v1/yolo/` into `data_api/history_unrounded.parquet` and computes the vol-scaled target trades locally in `build_weights_df()`.
 - `Reporter` (`yolo/reporting.py`) — orders/fills/summary CSVs under `data/`.
 - `Store` (`yolo/store.py`) — keyed file storage for those CSV/parquet/JSON files, local or object storage via fsspec.
-- `yolo/domain.py` — `ROW_MAP`, `Order`, `OscillationDetected` and other shared constants.
+- `yolo/domain.py` — `ROW_MAP`, `Order`, `OscillationDetected`, `KillSwitchTriggered` and other shared constants.
+- `yolo/config.py` — the frozen `Config` dataclass; add new settings here, to `from_env()`, to `.env.example` and to this file.
+- `yolo/run_guard.py` — `RunGuard`: run lock and per-day completion marker, stored via `Store`.
+- `yolo/shadow.py` — sheet-vs-API comparison, shadow report and agreement log.
+- `yolo/logging_setup.py` — `configure_logging()`, called once from `cli.main`.
 
-`Yolo.do_yolo_orders()` loops batches until the weight source reports no trades above the minimum, aborting after `MAX_BATCHES`, then writes the reports.
+`Yolo.do_yolo_orders()` loops batches until the weight source reports no trades above the minimum, aborting after `MAX_BATCHES`, then writes the reports. Each batch cancels the bot's own resting orders, calls `weights.sync()`, places one limit order per coin with a trade above the minimum, and waits for fills.
+
+## Logging
+
+The run logs its decisions and major steps at INFO to stdout: startup settings, each step, the targets table, a per-coin line saying why it trades or doesn't (minimum, rounded size, price, tif and why, position), rejections, oscillation reversal counts, cancel counts, fill waits, batch n/max, and, on the API path, the per-coin trade-buffer decision and weight scaling. When changing the trading flow, keep logging the decision and its reason, not just the action. Redirect to a file if you want to keep it: `yolo run | tee run.log`.
+
+## Error handling conventions
+
+- No blind `except Exception` (ruff BLE001 is clean for `yolo/`, apart from the vendored `hacked_hl.py`). Catch built-in classes: `API_ERRORS` in `yolo/model.py` is `(OSError, KeyError, ValueError, HyperliquidError)`; network and `requests` errors are `OSError`.
+- Project exceptions (`OscillationDetected`, `KillSwitchTriggered`, `RunLocked`, `OrderRejected`) subclass `RuntimeError`. `cli.main` returns 1 for `EXPECTED_FAILURES` (`API_ERRORS`, `RuntimeError`, Google `HttpError`) after logging the traceback; anything else is logged at critical and re-raised, so it still exits non-zero.
+- A failure in the live path must raise, never be logged and skipped (the batch no longer swallows errors).
+- `do_yolo_orders` catches `BaseException` only to cancel the bot's own orders, then re-raises.
 
 Other modules:
 - `yolo/hl_utils.py` — `setup_hl()` builds the Hyperliquid `Info`/`Exchange` objects from the env vars above and sanity-checks the account has nonzero equity before returning.
 - `yolo/hacked_hl.py` — a patched copy of the hyperliquid-python-sdk's `Info`/`Exchange` (`HackedInfo`/`HackedExchange`) with defensive handling for malformed testnet `spot_meta` responses. Only used by `examples/example_utils.py`, not by the main bot.
 - `examples/` — a vendored copy of the upstream `hyperliquid-python-sdk` example scripts, kept for reference; not part of the `yolo` package.
-- `data/` and `data_api/` — generated/cached CSVs, JSON snapshots, and the accumulated `history_unrounded.parquet`; treat as output, not source.
+- `data/`, `data_api/` and `state/` — generated/cached CSVs, JSON snapshots, the accumulated `history_unrounded.parquet`, and the run lock and completion markers; treat as output, not source, and all are gitignored. `state/completed_<date>.json` is a real record that today's run finished: don't delete it to "clean up" (deleting it lets a second run trade again), and don't mistake it for test debris. Tests must write under `tmp_path`, never the project root.
 - `incidents/` — dated post-mortem notes for production issues (e.g. `zec_loop_2026-07-23`).
 - `notes/` — scratch notes and a Nautilus Trader migration sketch (`nautilus.md`); globally gitignored, so don't assume its contents are tracked.
 
@@ -62,15 +89,28 @@ Each run of the trading process produces a set of CSV files (`/data/*.csv`, whic
 - `data/yolo_orders_*.csv`
 - `data/yolo_fills_*.csv`
 - `data/yolo_summary_*.csv`
+- `data/yolo_shadow_*.csv` and `data/shadow_log.csv` (only with shadow mode)
 
 these files can be used to track problems and chase bugs. If the application crashes, sometimes they need to be manually created. The `yolo_summary_*.csv` is generated from the earlier files at the end of the process run.  
 
+## Testing conventions
+
+- Tests use fakes from `tests/conftest.py` (`FakeHLInfo`, `FakeHLExchange`, `FakeSheets`, `FakeWeights`) and the `hl`, `yolo_instance`, `sheet_weights` and `api_weights` fixtures; no test touches the network or a real account.
+- `Store(".")` resolves against the current directory, so any test that runs the CLI or writes files must `monkeypatch.chdir(tmp_path)` (or use a `Store(str(tmp_path))`).
+- The live wiring in `yolo/factory.py` and `yolo/hl_utils.py` has no tests; it is only exercised by real runs. Check changes there on testnet (`HL_ENV=testnet`) or with `--dry-run`.
+
+## Project status
+
+The productionisation plan has six phases: 0 stop the bleeding, 1 repair tests, 2 refactor for deployability, 3 runtime safety, 4 shadow-mode validation, 5 cloud packaging and operations. Phases 0–4 are implemented. Phase 5 is not started: Dockerfile and image (`uv sync --frozen --no-dev`, non-root), secrets from the platform's secret store (Google credentials as a secret, not a file path), a scheduler with retries off and a timeout, alerting on failure and on a missed run, CI (ruff, pytest, mypy, docker build), a testnet scheduled job, and a fuller runbook in `README.md`. The target is a container plus scheduled job, cloud provider not chosen. On failure the intended behaviour is to notify and cancel the bot's own orders; the cancel is done, notification is not (failures are only logged at critical).
+
 ## Known open issues (`notes/todo.txt`)
 
-- Fix a crash from 2025-11-17.
-- (Fixed in Phase 3) a trade above the $10 minimum that rounds to zero size no longer loops; see `incidents/zec_loop_2026-07-23`.
+- Fix a crash from 2025-11-17 (details not recorded anywhere).
+- Resolved: a trade above the $10 minimum that rounds to zero size no longer loops (`incidents/zec_loop_2026-07-23`).
+- Open until shadow mode has run on real data: whether the API path's weight formula and trade buffer match the sheet's (`notes/rounding.md` items 4 and 6).
+- Orders resting from before the cloid prefix existed have no client order id and won't be cancelled automatically.
 
 ## Style
-- lint new code with ruff check - `uvx ruff check --output-format=concise`
-- format code with ruff check - `uvx ruff format`
+- lint new code with ruff check - `uvx ruff check --output-format=concise` (known leftovers: TRY002 in `yolo/hl_utils.py`, BLE001 in the vendored `yolo/hacked_hl.py`)
+- format code with ruff format - `uvx ruff format`
 - keep code comments short and concise, no need to over explain every single line

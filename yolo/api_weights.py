@@ -41,6 +41,7 @@ class ApiWeights:
         self.session = session
         self.store = store
         self.clock = clock
+        self.last_weights_df: pd.DataFrame | None = None
 
     def prepare(self) -> None:
         self.update_history()
@@ -158,6 +159,11 @@ class ApiWeights:
         weights_df = weights_df.loc[
             weights_df.index.isin(traded_tickers), HISTORY_COLUMNS
         ]
+        if weights_df.index.has_duplicates:
+            dupes = sorted(set(weights_df.index[weights_df.index.duplicated()]))
+            raise RuntimeError(
+                f"Multiple history rows per ticker on or after {date:%Y-%m-%d}: {dupes}"
+            )
 
         missing = sorted(set(traded_tickers) - set(weights_df.index))
         if missing:
@@ -194,7 +200,11 @@ class ApiWeights:
 
         weights_df["curr_pos"] = 0.0
         for coin, data in self.hl.positions().items():
-            weights_df.at[f"{coin}USDT", "curr_pos"] = float(data["szi"])
+            ticker = f"{coin}USDT"
+            if ticker not in weights_df.index:
+                logger.info(f"Ignoring {coin} position, not a traded ticker")
+                continue
+            weights_df.at[ticker, "curr_pos"] = float(data["szi"])
 
         weights_df["curr_pos_val"] = weights_df["price"] * weights_df["curr_pos"]
         weights_df["curr_weight"] = weights_df["curr_pos_val"] / hl_balance
@@ -254,4 +264,5 @@ class ApiWeights:
 
         print_full(weights_df[["price", "curr_pos", "trade", "trade_val"]])
 
+        self.last_weights_df = weights_df
         return weights_df

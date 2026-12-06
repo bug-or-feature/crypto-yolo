@@ -14,10 +14,12 @@ from yolo import logger
 from yolo.api_weights import ApiWeights
 from yolo.config import WEIGHT_SOURCES, Config
 from yolo.domain import direction_category
-from yolo.factory import build_clock, build_yolo
+from yolo.factory import build_clock, build_weight_source, build_yolo
 from yolo.logging_setup import configure_logging
 from yolo.model import API_ERRORS, Yolo
 from yolo.run_guard import RunGuard
+from yolo.shadow import read_log, run_shadow, shadow_status
+from yolo.sheet import SheetWeights
 from yolo.store import Store
 from yolo.util import print_full
 
@@ -48,9 +50,25 @@ def terminate_as_exit():
         signal.signal(signal.SIGTERM, previous)
 
 
+def _shadow_compare(config: Config, yolo: Yolo):
+    """Compare sheet and API targets without ever failing the live run."""
+    api = None
+    try:
+        api = build_weight_source(config, yolo.hl, yolo.store, source="api")
+        api.prepare()
+        run_shadow(yolo.weights, api, config, yolo.store, yolo.clock())
+    except EXPECTED_FAILURES:
+        logger.exception("Shadow comparison failed, continuing with the live run")
+    finally:
+        if api is not None:
+            api.close()
+
+
 def _rebalance(config: Config, args):
     with yolo_session(config, source=args.source) as yolo:
         yolo.start()
+        if config.shadow_compare and isinstance(yolo.weights, SheetWeights):
+            _shadow_compare(config, yolo)
         yolo.do_yolo_orders(skip=args.skip)
 
 
@@ -152,17 +170,33 @@ def cmd_weights(config: Config, args):
         print_full(_api_weights(yolo).build_weights_df())
 
 
-def cmd_compare(config: Config, args):
-    sheet = build_yolo(config, source="sheet", ensure_update=False)
+def cmd_shadow(config: Config, args):
+    sheet = build_yolo(config, source="sheet")
     api = build_yolo(config, source="api")
     try:
-        sheet_df = pd.DataFrame.from_dict(sheet.weights.get_trades(), orient="index")
-        api_df = pd.DataFrame.from_dict(api.weights.get_trades(), orient="index")
-        both = sheet_df.join(api_df, lsuffix="_sheet", rsuffix="_api", how="outer")
-        print_full(both)
+        sheet.weights.prepare()
+        api.weights.prepare()
+        run_shadow(
+            sheet.weights,
+            api.weights,
+            config,
+            sheet.store,
+            sheet.clock(),
+            write=not args.no_record,
+        )
     finally:
         sheet.shutdown()
         api.shutdown()
+
+
+def cmd_shadow_status(config: Config, args):
+    store = Store(config.data_dir)
+    print_full(read_log(store).tail(args.days))
+    streak, ready = shadow_status(store, config.shadow_required_days)
+    logger.info(
+        f"{streak} consecutive days of agreement (need {config.shadow_required_days}): "
+        f"{'READY to switch WEIGHT_SOURCE to api' if ready else 'not ready'}"
+    )
 
 
 def _datetime(value: str) -> datetime:
@@ -218,7 +252,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     add("save-api", cmd_save_api, "snapshot the API endpoints to JSON")
     add("weights", cmd_weights, "print the API-derived weights table")
-    add("compare", cmd_compare, "compare sheet vs API trade targets")
+    p = add("shadow", cmd_shadow, "compare sheet vs API trade targets, no orders")
+    p.add_argument("--no-record", action="store_true", help="print only, keep no log")
+
+    p = add("shadow-status", cmd_shadow_status, "show the sheet/API agreement log")
+    p.add_argument("--days", type=int, default=14)
 
     return parser
 
