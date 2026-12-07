@@ -15,6 +15,7 @@ ROW_MAP = {
 }
 
 mults = {
+    "margin_required": 0.10,
     "trade_buffer": 0.05,
     "momentum_multiplier": 1.10,
     "trend_multiplier": 1.10,
