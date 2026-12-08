@@ -130,6 +130,8 @@ class SheetWeights:
                 "trade": float(row[11]),
                 "trade_val": float(row[12]),
             }
+            if row[7] != "":
+                data[name]["target_weight"] = float(row[7])
         return data
 
     def more_trades_to_be_done(self, min_trade_usd: float) -> bool:

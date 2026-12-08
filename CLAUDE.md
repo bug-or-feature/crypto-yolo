@@ -25,6 +25,8 @@ The RobotWealth API only accepts its key as an `api_key` query parameter (no hea
 
 Non-secret settings come from env vars parsed by `yolo/config.py:Config.from_env()`: `HL_ENV` (`mainnet`|`testnet`), `WEIGHT_SOURCE` (`sheet`|`api`), `DATA_DIR` (a local dir or fsspec URL), `LOG_LEVEL`, `MIN_TRADE_USD`, `MAX_BATCHES`, `GTC_AFTER_BATCHES`, `FILL_WAIT_ATTEMPTS`, `FILL_WAIT_SECONDS`, `TIMEZONE` (the "today" used for state files, default `UTC`), `MAX_ORDER_ERRORS`, `SHEET_REFRESH_ATTEMPTS`, `LOCK_TTL_MINUTES`. Logs go to stdout only.
 
+Strategy parameters (formerly the `mults` dict in `domain.py`) are `Config` fields: `MOMENTUM_MULTIPLIER`, `TREND_MULTIPLIER`, `CARRY_MULTIPLIER` (each 1.0), `TRADE_BUFFER` (0.05) and `MARGIN_REQUIRED` (0.10). The three multipliers must sum to 3.0 or `Config` raises at startup. The multipliers and `TRADE_BUFFER` sizing only affect the API source (`ApiWeights`); the sheet has its own copies, so change both when shadow-comparing. `TRADE_BUFFER` is also the tolerance of the target deviation check on both sources. `MARGIN_REQUIRED` is used only for the margin ratio in the logged exposure summary.
+
 Safety settings (all off/unlimited by default): `DRY_RUN` (or `yolo run --dry-run`) logs the orders without sending or cancelling anything, does one batch, and keeps no run marker; `MAX_TRADE_USD` caps a single order's notional and `MAX_TOTAL_USD` caps the notional of all orders in a run (both abort the run when hit; the total counts every order sent, including cancelled and replaced ones, so leave headroom).
 
 ## Shadow mode (validating the API source against the sheet)
@@ -41,6 +43,7 @@ Set `SHADOW_COMPARE=1` and `yolo run` (sheet source) first computes the API sour
 - `yolo run` takes a lock (`state/run.lock.json`, best effort, stale after `LOCK_TTL_MINUTES`) and writes `state/completed_<date>.json` on success; a second run the same day exits 0 doing nothing unless `--force`. A failed run writes no marker, and rerunning resumes from live positions.
 - Every order carries a client order id starting `0x594f4c4f` ("YOLO"). Only orders with that prefix are cancelled per batch and on failure (exception, max batches, kill-switch, SIGTERM/Ctrl-C); manual or other orders are left alone.
 - Errors propagate to a non-zero exit. A coin rejected `MAX_ORDER_ERRORS` times raises; a trade that rounds to zero size is logged and treated as untradeable, and the run stops cleanly once only such trades remain.
+- Target deviation check (mirrors the sheet's Q/R/"OK?" columns), run in `create_orders` before any order: for each coin (except `--skip`ped ones) the gap between the target weight and the post-trade weight, as `round((target - w) / target, 2)` (or the absolute gap when the target is 0), must be within `TRADE_BUFFER` (the sheet's `B6`; `TARGET_CHECK=0` disables the check). If any coin is outside it, or the balance or a target weight is unavailable, `TargetCheckFailed` is raised and nothing trades. The target is the sheet's column H (`Vol Scaled Target Weight`) or the API's `vst_weight`, carried in each trade as `target_weight`. The per-coin table is logged.
 - Sheet write failures raise, the sheet refresh wait is capped, and the API source raises on HTTP errors, empty payloads and stale history rather than sizing from old data.
 
 ## Architecture
@@ -63,12 +66,14 @@ Set `SHADOW_COMPARE=1` and `yolo run` (sheet source) first computes the API sour
 
 ## Logging
 
+Right after the Targets table, `create_orders` logs an "Exposure and margin" block (`domain.exposure_summary`, log-only, mirrors the sheet's eight summary cells): pre- and post-trade net and gross USD exposure, margin ratio (`MARGIN_REQUIRED` x gross / balance) and leverage (gross / balance). Position value is `position x arrival_price`; post-trade position is `position + trade`. A failure computing it is logged as a warning and never stops the run.
+
 The run logs its decisions and major steps at INFO to stdout: startup settings, each step, the targets table, a per-coin line saying why it trades or doesn't (minimum, rounded size, price, tif and why, position), rejections, oscillation reversal counts, cancel counts, fill waits, batch n/max, and, on the API path, the per-coin trade-buffer decision and weight scaling. When changing the trading flow, keep logging the decision and its reason, not just the action. Redirect to a file if you want to keep it: `yolo run | tee run.log`.
 
 ## Error handling conventions
 
 - No blind `except Exception` (ruff BLE001 is clean for `yolo/`, apart from the vendored `hacked_hl.py`). Catch built-in classes: `API_ERRORS` in `yolo/model.py` is `(OSError, KeyError, ValueError, HyperliquidError)`; network and `requests` errors are `OSError`.
-- Project exceptions (`OscillationDetected`, `KillSwitchTriggered`, `RunLocked`, `OrderRejected`) subclass `RuntimeError`. `cli.main` returns 1 for `EXPECTED_FAILURES` (`API_ERRORS`, `RuntimeError`, Google `HttpError`) after logging the traceback; anything else is logged at critical and re-raised, so it still exits non-zero.
+- Project exceptions (`OscillationDetected`, `KillSwitchTriggered`, `TargetCheckFailed`, `RunLocked`, `OrderRejected`) subclass `RuntimeError`. `cli.main` returns 1 for `EXPECTED_FAILURES` (`API_ERRORS`, `RuntimeError`, Google `HttpError`) after logging the traceback; anything else is logged at critical and re-raised, so it still exits non-zero.
 - A failure in the live path must raise, never be logged and skipped (the batch no longer swallows errors).
 - `do_yolo_orders` catches `BaseException` only to cancel the bot's own orders, then re-raises.
 

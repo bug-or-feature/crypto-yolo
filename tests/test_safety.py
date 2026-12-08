@@ -6,7 +6,13 @@ import pytest
 from tests.conftest import FakeHLExchange, FakeHLInfo, FakeWeights
 from yolo import cli
 from yolo.config import Config
-from yolo.domain import ROW_MAP, KillSwitchTriggered
+from yolo.domain import (
+    ROW_MAP,
+    KillSwitchTriggered,
+    TargetCheckFailed,
+    exposure_summary,
+    target_deviation_check,
+)
 from yolo.factory import build_clock
 from yolo.model import (
     OWN_CLOID_PREFIX,
@@ -154,7 +160,7 @@ class TestUntradeableCoin:
 
 class TestKillSwitches:
     def test_per_order_limit(self, btc_yolo):
-        btc_yolo.config = Config(max_trade_usd=100.0)
+        btc_yolo.config = Config(max_trade_usd=100.0, target_check=False)
 
         with pytest.raises(KillSwitchTriggered, match="MAX_TRADE_USD"):
             btc_yolo.create_orders(skip=_skip_all_but_btc())
@@ -162,7 +168,7 @@ class TestKillSwitches:
         assert btc_yolo.hl.exchange.order_calls == []
 
     def test_total_limit_counts_earlier_orders(self, btc_yolo):
-        btc_yolo.config = Config(max_total_usd=1000.0)
+        btc_yolo.config = Config(max_total_usd=1000.0, target_check=False)
         btc_yolo.notional_sent = 800.0
 
         with pytest.raises(KillSwitchTriggered, match="MAX_TOTAL_USD"):
@@ -171,7 +177,9 @@ class TestKillSwitches:
         assert btc_yolo.hl.exchange.order_calls == []
 
     def test_within_limits_places_order_and_tracks_notional(self, btc_yolo):
-        btc_yolo.config = Config(max_trade_usd=500.0, max_total_usd=1000.0)
+        btc_yolo.config = Config(
+            max_trade_usd=500.0, max_total_usd=1000.0, target_check=False
+        )
 
         btc_yolo.create_orders(skip=_skip_all_but_btc())
 
@@ -188,7 +196,7 @@ class TestKillSwitches:
 
 class TestDryRun:
     def test_sends_and_cancels_nothing_and_stops_after_one_batch(self, btc_yolo):
-        btc_yolo.config = Config(dry_run=True)
+        btc_yolo.config = Config(dry_run=True, target_check=False)
         btc_yolo.weights = FakeWeights(_btc_trades(), more_trades=True)
 
         btc_yolo.do_yolo_orders(skip=_skip_all_but_btc())
@@ -324,3 +332,101 @@ class TestConfigSafetyFields:
     def test_clock_uses_configured_timezone(self):
         now = build_clock(Config(timezone="Australia/Sydney"))()
         assert now.utcoffset() in (timedelta(hours=10), timedelta(hours=11))
+
+
+def _weighted_trades(target, position, trade, price=100.0):
+    return {
+        "BTC": {
+            "arrival_price": price,
+            "position": position,
+            "trade": trade,
+            "trade_val": trade * price,
+            "target_weight": target,
+        }
+    }
+
+
+class TestTargetDeviationCheck:
+    def test_matches_the_sheet_formulas(self):
+        rows = target_deviation_check(
+            _weighted_trades(target=0.2, position=1.0, trade=1.0),
+            balance=1000.0,
+            tolerance=0.1,
+        )["BTC"]
+
+        assert rows["current_weight"] == pytest.approx(0.1)
+        assert rows["post_trade_weight"] == pytest.approx(0.2)
+        assert rows["diff_before"] == 0.5
+        assert rows["diff_after"] == 0.0
+        assert rows["ok"] == "YES"
+
+    def test_zero_target_uses_the_absolute_gap(self):
+        rows = target_deviation_check(
+            _weighted_trades(target=0.0, position=1.0, trade=0.0),
+            balance=1000.0,
+            tolerance=0.05,
+        )["BTC"]
+
+        assert rows["diff_after"] == -0.1
+        assert rows["ok"] == "NO"
+
+    def test_skipped_coins_are_left_out(self):
+        rows = target_deviation_check(
+            _weighted_trades(0.2, 0.0, 0.0), 1000.0, 0.1, skip=["BTC"]
+        )
+        assert rows == {}
+
+    def _yolo(self, yolo_instance, trades, check=True, balance="1000"):
+        yolo_instance.config = Config(trade_buffer=0.1, target_check=check)
+        yolo_instance.weights = FakeWeights(trades)
+        yolo_instance.hl.info = FakeHLInfo(
+            user_state={"marginSummary": {"accountValue": balance}},
+            abstraction_state="default",
+        )
+        return yolo_instance
+
+    def test_a_row_outside_tolerance_stops_trading(self, yolo_instance):
+        yolo = self._yolo(yolo_instance, _weighted_trades(0.2, 0.0, 0.5))
+
+        with pytest.raises(TargetCheckFailed, match="BTC"):
+            yolo.create_orders(skip=[c for c in ROW_MAP if c != "BTC"])
+
+        assert yolo.hl.exchange.order_calls == []
+
+    def test_unavailable_balance_stops_trading(self, yolo_instance):
+        yolo = self._yolo(yolo_instance, _weighted_trades(0.2, 0.0, 2.0), balance="0")
+
+        with pytest.raises(TargetCheckFailed, match="balance"):
+            yolo.create_orders(skip=[c for c in ROW_MAP if c != "BTC"])
+
+    def test_missing_target_weight_stops_trading(self, yolo_instance):
+        trades = _weighted_trades(0.2, 0.0, 2.0)
+        del trades["BTC"]["target_weight"]
+        yolo = self._yolo(yolo_instance, trades)
+
+        with pytest.raises(TargetCheckFailed, match="target weight"):
+            yolo.create_orders(skip=[c for c in ROW_MAP if c != "BTC"])
+
+    def test_target_check_can_be_disabled(self, yolo_instance):
+        yolo = self._yolo(yolo_instance, _weighted_trades(0.2, 0.0, 0.0), check=False)
+
+        yolo.create_orders(skip=[c for c in ROW_MAP if c != "BTC"])
+
+
+class TestExposureSummary:
+    def test_matches_the_sheet_formulas(self):
+        trades = {
+            "BTC": {"arrival_price": 100.0, "position": 2.0, "trade": -3.0},
+            "ETH": {"arrival_price": 10.0, "position": -5.0, "trade": 1.0},
+        }
+
+        s = exposure_summary(trades, balance=1000.0, margin_required=0.1)
+
+        assert s["Pre-Trade Net USD Exposure"] == 150.0
+        assert s["Pre-Trade Gross USD Exposure"] == 250.0
+        assert s["Pre-Trade Margin Ratio"] == pytest.approx(0.025)
+        assert s["Pre-Trade Leverage"] == pytest.approx(0.25)
+        assert s["Post-Trade Net USD Exposure"] == -140.0
+        assert s["Post-Trade Gross USD Exposure"] == 140.0
+        assert s["Post-Trade Margin Ratio"] == pytest.approx(0.014)
+        assert s["Post-Trade Leverage"] == pytest.approx(0.14)

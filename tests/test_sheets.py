@@ -35,6 +35,14 @@ class TestGetTrades:
         assert data["ADA"]["position"] == 1234.56
         assert data["ADA"]["trade"] == 10.5
         assert data["ADA"]["trade_val"] == 150.25
+        assert "target_weight" not in data["ADA"]
+
+    def test_reads_the_vol_scaled_target_weight_from_column_h(self, sheet_weights):
+        row = [*ADA_ROW]
+        row[7] = 0.12
+        sheet_weights.sheets = FakeSheets(data={"Trades!A15:M24": [row]})
+
+        assert sheet_weights.get_trades()["ADA"]["target_weight"] == 0.12
 
 
 class TestMoreTradesToBeDone:

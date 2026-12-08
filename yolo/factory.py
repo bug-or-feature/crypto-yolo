@@ -66,7 +66,9 @@ def build_weight_source(
     clock = build_clock(config)
     if source == "sheet":
         return build_sheet_weights(hl, config, ensure_update=ensure_update, clock=clock)
-    return ApiWeights(hl=hl, session=build_session(), store=store, clock=clock)
+    return ApiWeights(
+        hl=hl, session=build_session(), store=store, clock=clock, config=config
+    )
 
 
 def build_yolo(

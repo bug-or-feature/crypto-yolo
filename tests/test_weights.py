@@ -4,16 +4,17 @@ import pandas as pd
 import pytest
 
 from tests.conftest import FakeHLInfo
-from yolo.domain import mults
+from yolo.config import Config
 
 DATE = datetime(2026, 8, 1, tzinfo=UTC)
+CFG = Config(momentum_multiplier=1.1, trend_multiplier=1.1, carry_multiplier=0.8)
 
 
 def _uct_weight(momentum, trend, carry):
     return (
-        momentum * mults["momentum_multiplier"]
-        + trend * mults["trend_multiplier"]
-        + carry * mults["carry_multiplier"]
+        momentum * CFG.momentum_multiplier
+        + trend * CFG.trend_multiplier
+        + carry * CFG.carry_multiplier
     ) / 3
 
 

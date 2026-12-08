@@ -16,6 +16,9 @@ from yolo.domain import (
     KillSwitchTriggered,
     Order,
     OscillationDetected,
+    TargetCheckFailed,
+    exposure_summary,
+    target_deviation_check,
 )
 from yolo.hl_account import HLAccount
 from yolo.reporting import Reporter, state_key
@@ -138,6 +141,50 @@ class Yolo:
         raw_px = float(self.hl.info.all_mids()[coin])
         return round(float(f"{raw_px:.5g}"), MAX_DECIMALS - self.size_map[coin])
 
+    def _balance_or_none(self) -> float | None:
+        try:
+            balance = self.hl.balance()
+        except API_ERRORS as e:
+            logger.warning(f"Balance unavailable: {e!r}")
+            return None
+        return balance if balance > 0 else None
+
+    def _log_exposure(self, trades, balance: float | None):
+        """Log-only; a failure here must not stop the run."""
+        if balance is None:
+            logger.warning("Exposure summary skipped: no usable balance")
+            return
+        summary = exposure_summary(trades, balance, self.config.margin_required)
+        logger.info(
+            "Exposure and margin:\n"
+            f"{pd.Series(summary).map('{:,.4f}'.format).to_string()}"
+        )
+
+    def _check_targets(self, trades, balance: float | None, skip):
+        """Refuse to trade if any coin ends up too far from its target weight."""
+        tolerance = self.config.trade_buffer
+        if not self.config.target_check:
+            logger.info("Target deviation check disabled (TARGET_CHECK=0)")
+            return
+        if balance is None:
+            raise TargetCheckFailed("target deviation check: no usable balance")
+        missing = [
+            c for c, t in trades.items() if c not in skip and "target_weight" not in t
+        ]
+        if missing:
+            raise TargetCheckFailed(f"no target weight for {missing}")
+        rows = target_deviation_check(trades, balance, tolerance, skip)
+        logger.info(
+            f"Target deviation check (tolerance={tolerance}):\n"
+            f"{pd.DataFrame.from_dict(rows, orient='index').to_string()}"
+        )
+        bad = [c for c, r in rows.items() if r["ok"] == "NO"]
+        if bad:
+            raise TargetCheckFailed(
+                f"{bad} would be more than {tolerance} from target weight after "
+                f"the trades; not trading"
+            )
+
     def create_orders(self, order_map=None, skip=None, all_gtc=False):
         logger.info("Beginning limit order creation")
 
@@ -155,6 +202,9 @@ class Yolo:
             f"all_gtc={all_gtc}):\n"
             f"{pd.DataFrame.from_dict(trades, orient='index').to_string()}"
         )
+        balance = self._balance_or_none()
+        self._log_exposure(trades, balance)
+        self._check_targets(trades, balance, skip)
 
         orders = set()
         while len(orders) < (len(ROW_MAP.keys()) - len(skip)):

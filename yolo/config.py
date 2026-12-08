@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 HL_ENVS = ("mainnet", "testnet")
 WEIGHT_SOURCES = ("sheet", "api")
 TRUTHY = ("1", "true", "yes", "on")
+MULTIPLIER_SUM = 3.0
 
 
 @dataclass(frozen=True)
@@ -31,8 +32,22 @@ class Config:
     # kill-switches, 0 disables
     max_trade_usd: float = 0.0
     max_total_usd: float = 0.0
+    # refuse to trade if a coin ends up more than trade_buffer from its target weight
+    target_check: bool = True
+    # strategy parameters; the three multipliers must sum to MULTIPLIER_SUM
+    margin_required: float = 0.10
+    trade_buffer: float = 0.05
+    momentum_multiplier: float = 1.0
+    trend_multiplier: float = 1.0
+    carry_multiplier: float = 1.0
 
     def __post_init__(self):
+        total = self.momentum_multiplier + self.trend_multiplier + self.carry_multiplier
+        if abs(total - MULTIPLIER_SUM) > 1e-9:
+            raise ValueError(
+                f"momentum, trend and carry multipliers must sum to "
+                f"{MULTIPLIER_SUM}, got {total:.6f}"
+            )
         if self.hl_env not in HL_ENVS:
             raise ValueError(f"hl_env must be one of {HL_ENVS}, got {self.hl_env!r}")
         if self.weight_source not in WEIGHT_SOURCES:
@@ -82,4 +97,12 @@ class Config:
             ),
             max_trade_usd=float(env.get("MAX_TRADE_USD", d.max_trade_usd)),
             max_total_usd=float(env.get("MAX_TOTAL_USD", d.max_total_usd)),
+            target_check=env.get("TARGET_CHECK", "1").lower() in TRUTHY,
+            margin_required=float(env.get("MARGIN_REQUIRED", d.margin_required)),
+            trade_buffer=float(env.get("TRADE_BUFFER", d.trade_buffer)),
+            momentum_multiplier=float(
+                env.get("MOMENTUM_MULTIPLIER", d.momentum_multiplier)
+            ),
+            trend_multiplier=float(env.get("TREND_MULTIPLIER", d.trend_multiplier)),
+            carry_multiplier=float(env.get("CARRY_MULTIPLIER", d.carry_multiplier)),
         )

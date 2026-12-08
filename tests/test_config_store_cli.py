@@ -42,6 +42,41 @@ class TestConfig:
         with pytest.raises(ValueError):
             Config.from_env(env)
 
+    def test_strategy_params_have_defaults(self):
+        config = Config()
+        assert config.margin_required == 0.10
+        assert config.trade_buffer == 0.05
+        assert (
+            config.momentum_multiplier,
+            config.trend_multiplier,
+            config.carry_multiplier,
+        ) == (1.0, 1.0, 1.0)
+
+    def test_strategy_params_come_from_env(self):
+        config = Config.from_env(
+            {
+                "MARGIN_REQUIRED": "0.2",
+                "TRADE_BUFFER": "0.1",
+                "MOMENTUM_MULTIPLIER": "1.0",
+                "TREND_MULTIPLIER": "1.5",
+                "CARRY_MULTIPLIER": "0.5",
+            }
+        )
+        assert config.margin_required == 0.2
+        assert config.trade_buffer == 0.1
+        assert config.trend_multiplier == 1.5
+
+    @pytest.mark.parametrize(
+        "env",
+        [
+            {"CARRY_MULTIPLIER": "0.9"},
+            {"MOMENTUM_MULTIPLIER": "1.1", "TREND_MULTIPLIER": "1.1"},
+        ],
+    )
+    def test_multipliers_not_summing_to_three_are_rejected(self, env):
+        with pytest.raises(ValueError, match="sum to 3.0"):
+            Config.from_env(env)
+
 
 def test_debug_logging_keeps_urllib3_quiet():
     import logging

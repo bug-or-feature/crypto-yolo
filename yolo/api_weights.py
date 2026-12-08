@@ -7,7 +7,8 @@ import pandas as pd
 import requests
 
 from yolo import logger
-from yolo.domain import MAX_DECIMALS, ROW_MAP, Trades, mults
+from yolo.config import Config
+from yolo.domain import MAX_DECIMALS, ROW_MAP, Trades
 from yolo.hl_account import HLAccount
 from yolo.store import Store
 from yolo.util import print_full, utc_now
@@ -36,7 +37,9 @@ class ApiWeights:
         session: requests.Session,
         store: Store,
         clock: Callable[[], datetime] = utc_now,
+        config: Config | None = None,
     ):
+        self.config = config or Config()
         self.hl = hl
         self.session = session
         self.store = store
@@ -60,6 +63,7 @@ class ApiWeights:
                 "position": float(row["curr_pos"]),
                 "trade": float(row["trade"]),
                 "trade_val": float(row["trade_val"]),
+                "target_weight": float(row["vst_weight"]),
             }
             for ticker, row in weights_df.iterrows()
         }
@@ -169,10 +173,11 @@ class ApiWeights:
         if missing:
             logger.warning(f"No API weights for traded tickers: {missing}")
 
+        cfg = self.config
         weights_df["uct_weight"] = (
-            (weights_df["momentum"] * mults["momentum_multiplier"])
-            + (weights_df["trend"] * mults["trend_multiplier"])
-            + (weights_df["carry"] * mults["carry_multiplier"])
+            (weights_df["momentum"] * cfg.momentum_multiplier)
+            + (weights_df["trend"] * cfg.trend_multiplier)
+            + (weights_df["carry"] * cfg.carry_multiplier)
         ) / 3
 
         weights_df["abs_comb_weight"] = abs(weights_df["uct_weight"])
@@ -218,9 +223,7 @@ class ApiWeights:
             elif curr_weight == 0.0:
                 trade = (vst_weight * hl_balance) / price
                 why = "no current position, open to target"
-            elif abs(curr_weight - vst_weight) < mults["trade_buffer"] * abs(
-                vst_weight
-            ):
+            elif abs(curr_weight - vst_weight) < cfg.trade_buffer * abs(vst_weight):
                 trade, why = 0.0, "within trade buffer of target"
             else:
                 trade = (vst_weight - curr_weight) * hl_balance / price

@@ -85,7 +85,7 @@ def yolo_instance(hl):
     store = Store(".")
     return Yolo(
         hl=hl,
-        config=Config(),
+        config=Config(target_check=False),
         store=store,
         reporter=Reporter(hl, store),
         weights=FakeWeights(),
@@ -100,7 +100,14 @@ def sheet_weights(hl):
 
 @pytest.fixture
 def api_weights(hl):
-    return ApiWeights(hl=hl, session=requests.Session(), store=Store("."))
+    return ApiWeights(
+        hl=hl,
+        session=requests.Session(),
+        store=Store("."),
+        config=Config(
+            momentum_multiplier=1.1, trend_multiplier=1.1, carry_multiplier=0.8
+        ),
+    )
 
 
 class FakeHLInfo:
