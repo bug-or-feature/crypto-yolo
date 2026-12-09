@@ -3,6 +3,8 @@ from datetime import UTC, datetime
 import pandas as pd
 
 from tests.conftest import FakeHLInfo
+from yolo import daily_files
+from yolo.store import Store
 
 
 def _ts_ms(dt: datetime) -> int:
@@ -138,18 +140,42 @@ class TestReport:
         yolo_instance.reporter.report(write_csv=True)
 
         datestamp = today.strftime("%Y-%m-%d")
-        orders_path = tmp_path / "data" / f"yolo_orders_{datestamp}.csv"
-        fills_path = tmp_path / "data" / f"yolo_fills_{datestamp}.csv"
-        assert orders_path.exists()
-        assert fills_path.exists()
-
-        orders_df = pd.read_csv(orders_path)
+        assert not list((tmp_path / "data").glob("yolo_orders_*.csv"))
+        orders_df = pd.read_csv(tmp_path / "data" / "yolo_orders.csv")
+        assert orders_df.loc[0, "date"] == datestamp
         assert orders_df.loc[0, "coin"] == "BTC"
         assert orders_df.loc[0, "order_size"] == 0.005
 
-        fills_df = pd.read_csv(fills_path)
+        fills_df = pd.read_csv(tmp_path / "data" / "yolo_fills.csv")
+        assert fills_df.loc[0, "date"] == datestamp
         assert fills_df.loc[0, "coin"] == "BTC"
         assert fills_df.loc[0, "fill_price"] == 60005.0
+
+    def test_rerunning_the_report_replaces_the_days_rows(
+        self, yolo_instance, monkeypatch, tmp_path
+    ):
+        monkeypatch.chdir(tmp_path)
+        yolo_instance.hl.info = FakeHLInfo(
+            historical_orders_result=[
+                {
+                    "order": {
+                        "oid": 1,
+                        "coin": "BTC",
+                        "side": "B",
+                        "sz": "0.005",
+                        "limitPx": "60000",
+                        "tif": "Alo",
+                        "timestamp": _ts_ms(yolo_instance.reporter.clock()),
+                    },
+                    "status": "resting",
+                }
+            ]
+        )
+
+        yolo_instance.reporter.report(write_csv=True)
+        yolo_instance.reporter.report(write_csv=True)
+
+        assert len(pd.read_csv(tmp_path / "data" / "yolo_orders.csv")) == 1
 
 
 class TestReportStats:
@@ -169,9 +195,8 @@ class TestReportStats:
                 "trade_val": [300.0],
             }
         ).set_index("coin")
-        initial_state_df.to_csv(
-            tmp_path / "data" / f"yolo_initial_state_{datestamp}.csv"
-        )
+        store = Store(".")
+        daily_files.write_day(store, "initial_state", initial_state_df, datestamp)
 
         orders_df = pd.DataFrame(
             {
@@ -184,10 +209,8 @@ class TestReportStats:
                 "status": ["resting"],
                 "order_time": ["2026-08-01T10:00:00+00:00"],
             }
-        )
-        orders_df.to_csv(
-            tmp_path / "data" / f"yolo_orders_{datestamp}.csv", index=False
-        )
+        ).set_index("oid")
+        daily_files.write_day(store, "orders", orders_df, datestamp)
 
         fills_df = pd.DataFrame(
             {
@@ -202,15 +225,12 @@ class TestReportStats:
                 "fee": [0.03],
                 "fill_time": ["2026-08-01T10:05:00+00:00"],
             }
-        )
-        fills_df.to_csv(tmp_path / "data" / f"yolo_fills_{datestamp}.csv", index=False)
+        ).set_index("oid")
+        daily_files.write_day(store, "fills", fills_df, datestamp)
 
         yolo_instance.reporter.report_stats(datestamp=datestamp, write_csv=True)
 
-        summary_path = tmp_path / "data" / f"yolo_summary_{datestamp}.csv"
-        assert summary_path.exists()
-
-        summary_df = pd.read_csv(summary_path).set_index("coin")
+        summary_df = daily_files.read_day(store, "summary", datestamp)
         row = summary_df.loc["BTC"]
         assert row["side"] == "B"
         assert row["arrival_price"] == 60000.0

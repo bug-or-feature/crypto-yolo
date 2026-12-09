@@ -10,7 +10,7 @@ import pandas as pd
 from dotenv import load_dotenv
 from googleapiclient.errors import HttpError
 
-from yolo import logger
+from yolo import daily_files, logger
 from yolo.api_weights import ApiWeights
 from yolo.config import WEIGHT_SOURCES, Config
 from yolo.domain import direction_category
@@ -199,6 +199,10 @@ def cmd_shadow_status(config: Config, args):
     )
 
 
+def cmd_combine_daily(config: Config, args):
+    daily_files.combine_all_legacy(Store(config.data_dir))
+
+
 def _datetime(value: str) -> datetime:
     return datetime.fromisoformat(value)
 
@@ -257,6 +261,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = add("shadow-status", cmd_shadow_status, "show the sheet/API agreement log")
     p.add_argument("--days", type=int, default=14)
+
+    add(
+        "combine-daily",
+        cmd_combine_daily,
+        "merge the per-day initial state, orders, fills and summary CSVs",
+    )
 
     return parser
 

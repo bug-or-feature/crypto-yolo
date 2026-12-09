@@ -7,7 +7,7 @@ import pandas as pd
 from hyperliquid.utils.error import Error as HyperliquidError
 from hyperliquid.utils.types import Cloid
 
-from yolo import logger
+from yolo import daily_files, logger
 from yolo.config import Config
 from yolo.domain import (
     MAX_DECIMALS,
@@ -21,7 +21,7 @@ from yolo.domain import (
     target_deviation_check,
 )
 from yolo.hl_account import HLAccount
-from yolo.reporting import Reporter, state_key
+from yolo.reporting import Reporter
 from yolo.store import Store
 from yolo.util import utc_now
 from yolo.weights import WeightSource
@@ -89,14 +89,14 @@ class Yolo:
         self.save_initial_state()
 
     def save_initial_state(self):
-        key = state_key("initial_state", self.clock().strftime("%Y-%m-%d"))
-        if self.store.exists(key):
-            logger.info(f"Initial state {key} already exists, keeping it")
+        datestamp = self.clock().strftime("%Y-%m-%d")
+        if daily_files.has_day(self.store, "initial_state", datestamp):
+            logger.info(f"Initial state for {datestamp} already exists, keeping it")
             return
         state_df = pd.DataFrame.from_dict(self.weights.get_trades(), orient="index")
         state_df.index.name = "coin"
-        self.store.write_csv(state_df, key)
-        logger.info(f"Wrote initial state {key} ({len(state_df)} coins)")
+        daily_files.write_day(self.store, "initial_state", state_df, datestamp)
+        logger.info(f"Wrote initial state for {datestamp} ({len(state_df)} coins)")
 
     def shutdown(self):
         if self.weights is not None:

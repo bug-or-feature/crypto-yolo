@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime
 import numpy as np
 import pandas as pd
 
-from yolo import logger
+from yolo import daily_files, logger
 from yolo.domain import Order, direction_category
 from yolo.hl_account import HLAccount
 from yolo.store import Store
@@ -150,27 +150,23 @@ class Reporter:
         print_full(fills_df)
 
         if write_csv:
-            self.store.write_csv(orders_df, state_key("orders", datestamp))
-            self.store.write_csv(fills_df, state_key("fills", datestamp))
+            daily_files.write_day(self.store, "orders", orders_df, datestamp)
+            daily_files.write_day(self.store, "fills", fills_df, datestamp)
 
     def report_stats(self, datestamp: str | None = None, write_csv: bool = True):
         datestamp = datestamp or self.datestamp()
 
-        is_df = self.store.read_csv(
-            state_key("initial_state", datestamp), index_col="coin"
-        )
+        is_df = daily_files.read_day(self.store, "initial_state", datestamp)
         is_df["side"] = is_df["trade"].map(direction_category)
         is_df["trade"] = abs(is_df["trade"])
         is_df["trade_val"] = abs(is_df["trade_val"])
 
-        orders_df = self.store.read_csv(state_key("orders", datestamp))
-        orders_df.set_index("oid", inplace=True)
+        orders_df = daily_files.read_day(self.store, "orders", datestamp)
         orders_df.rename(
             columns={"size": "order_size", "time": "order_time"}, inplace=True
         )
 
-        fills_df = self.store.read_csv(state_key("fills", datestamp))
-        fills_df.set_index("oid", inplace=True)
+        fills_df = daily_files.read_day(self.store, "fills", datestamp)
         fills_df.rename(
             columns={"size": "fill_size", "time": "fill_time"}, inplace=True
         )
@@ -186,4 +182,4 @@ class Reporter:
         print_full(summ_df)
 
         if write_csv:
-            self.store.write_csv(summ_df, state_key("summary", datestamp))
+            daily_files.write_day(self.store, "summary", summ_df, datestamp)

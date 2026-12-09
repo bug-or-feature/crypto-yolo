@@ -1,3 +1,4 @@
+import pandas as pd
 import pytest
 
 from tests.conftest import FakeHLExchange, FakeHLInfo, FakeWeights
@@ -153,6 +154,8 @@ class TestStart:
         yolo_instance.start()
 
         assert yolo_instance.weights.calls.count("prepare") == 2
-        files = list((tmp_path / "data").glob("yolo_initial_state_*.csv"))
-        assert len(files) == 1
-        assert "BTC" in files[0].read_text()
+        combined = pd.read_csv(tmp_path / "data" / "yolo_initial_state.csv")
+        assert combined["date"].nunique() == 1
+        assert "BTC" in set(combined["coin"])
+        assert len(combined) == len(set(combined["coin"]))
+        assert not list((tmp_path / "data").glob("yolo_initial_state_*.csv"))

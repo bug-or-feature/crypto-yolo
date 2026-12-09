@@ -48,6 +48,12 @@ class Store:
         with fs.open(fs_path, "r", encoding="utf-8") as f:
             return json.load(f)
 
+    def glob(self, pattern: str) -> list[str]:
+        """Sorted keys matching a glob pattern relative to the root."""
+        fs, root = url_to_fs(self.root)
+        prefix = root.rstrip("/") + "/"
+        return sorted(p.removeprefix(prefix) for p in fs.glob(self.path(pattern)))
+
     def delete(self, key: str) -> None:
         fs, fs_path = url_to_fs(self.path(key))
         if fs.exists(fs_path):

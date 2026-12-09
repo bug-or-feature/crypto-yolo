@@ -91,13 +91,10 @@ Coins currently traded (from `ROW_MAP` in `yolo/domain.py`): ADA, BNB, BTC, DOGE
 ## Status records
 
 Each run of the trading process produces a set of CSV files (`/data/*.csv`, which track the state of the application per day at various stages:
-- `data/yolo_initial_state_*.csv`
-- `data/yolo_orders_*.csv`
-- `data/yolo_fills_*.csv`
-- `data/yolo_summary_*.csv`
+- `data/yolo_initial_state.csv`, `data/yolo_orders.csv`, `data/yolo_fills.csv` and `data/yolo_summary.csv`: one combined file per kind, with a leading `date` column and the day's rows after it (days with no run have no rows; columns that didn't exist on older days are blank). Code reads and writes them through `yolo/daily_files.py` (`read_day`, `write_day`, which replaces that day's rows, `has_day`). `yolo combine-daily` merges the old per-day `data/yolo_<kind>_<date>.csv` files into them (safe to rerun; it skips days already present and leaves the per-day files in place, which nothing reads any more)
 - `data/yolo_shadow_*.csv` and `data/shadow_log.csv` (only with shadow mode)
 
-these files can be used to track problems and chase bugs. If the application crashes, sometimes they need to be manually created. The `yolo_summary_*.csv` is generated from the earlier files at the end of the process run.  
+these files can be used to track problems and chase bugs. If the application crashes, sometimes they need to be manually created. The `yolo_summary.csv` rows are generated from the earlier files at the end of the process run.  
 
 ## Testing conventions
 
