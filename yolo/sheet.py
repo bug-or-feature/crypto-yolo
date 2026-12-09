@@ -69,17 +69,15 @@ class SheetWeights:
 
     def update_positions(self):
         logger.info("Updating positions in YTH spreadsheet")
+        # HL omits flat coins, so write 0 for them or the sheet keeps a stale size
+        positions = self.hl.positions()
         data = [
             {
-                "range": f"{POSITION_ROW}{ROW_MAP[coin]}",
-                "values": [[coin_data["szi"]]],
+                "range": f"{POSITION_ROW}{row}",
+                "values": [[positions[coin]["szi"] if coin in positions else "0"]],
             }
-            for coin, coin_data in self.hl.positions().items()
-            if coin in ROW_MAP
+            for coin, row in ROW_MAP.items()
         ]
-        if not data:
-            logger.info("No open positions to write to the sheet")
-            return
 
         try:
             result = (
@@ -100,7 +98,7 @@ class SheetWeights:
 
     def update_position_for_coin(self, coin):
         logger.info(f"Updating position for {coin} in YTH spreadsheet")
-        size = self.hl.positions()[coin]["szi"]
+        size = self.hl.positions().get(coin, {}).get("szi", "0")
         self.update_values(f"{POSITION_ROW}{ROW_MAP[coin]}", [[size]])
 
     def update_balances(self, hl_balance: float):

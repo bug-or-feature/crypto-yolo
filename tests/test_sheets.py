@@ -2,6 +2,7 @@ import pytest
 from googleapiclient.errors import HttpError
 
 from tests.conftest import FakeSheets
+from yolo.domain import ROW_MAP
 from yolo.hl_account import HLAccount
 
 ADA_ROW = [
@@ -96,7 +97,9 @@ class TestUpdateValues:
 
 
 class TestUpdatePositions:
-    def test_writes_only_traded_coins_in_one_batch(self, sheet_weights, hl):
+    def test_writes_every_traded_coin_in_one_batch_ignoring_others(
+        self, sheet_weights, hl
+    ):
         hl.info._user_state = {
             "assetPositions": [
                 {"position": {"coin": "BTC", "szi": "0.5"}},
@@ -107,5 +110,34 @@ class TestUpdatePositions:
 
         sheet_weights.update_positions()
 
-        assert sheet_weights.sheets.data == {"I17": [["0.5"]]}
+        written = sheet_weights.sheets.data
+        assert set(written) == {f"I{row}" for row in ROW_MAP.values()}
+        assert written["I17"] == [["0.5"]]
         assert [c[0] for c in sheet_weights.sheets.calls] == ["batchUpdate"]
+
+    def test_closed_position_is_zeroed_in_the_sheet(self, sheet_weights, hl):
+        # ZEC was +0.11 in the sheet, then HL stopped listing it once flat
+        sheet_weights.sheets = FakeSheets(data={f"I{ROW_MAP['ZEC']}": [["0.11"]]})
+        hl.info._user_state = {
+            "assetPositions": [{"position": {"coin": "BTC", "szi": "0.5"}}]
+        }
+
+        sheet_weights.update_positions()
+
+        assert sheet_weights.sheets.data[f"I{ROW_MAP['ZEC']}"] == [["0"]]
+
+    def test_single_coin_update_zeroes_a_flat_coin(self, sheet_weights, hl):
+        hl.info._user_state = {"assetPositions": []}
+        sheet_weights.sheets = FakeSheets()
+
+        sheet_weights.update_position_for_coin("ZEC")
+
+        assert sheet_weights.sheets.data[f"I{ROW_MAP['ZEC']}"] == [["0"]]
+
+    def test_flat_account_zeroes_every_cell(self, sheet_weights, hl):
+        hl.info._user_state = {"assetPositions": []}
+        sheet_weights.sheets = FakeSheets()
+
+        sheet_weights.update_positions()
+
+        assert all(v == [["0"]] for v in sheet_weights.sheets.data.values())
