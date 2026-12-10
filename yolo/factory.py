@@ -50,7 +50,8 @@ def build_sheet_weights(
         hl=hl,
         ensure_update=ensure_update,
         on_close=service.close,
-        max_refresh_attempts=config.sheet_refresh_attempts,
+        max_refresh_attempts=config.weights_refresh_attempts,
+        refresh_wait_seconds=config.weights_refresh_wait_seconds,
         **({"clock": clock} if clock else {}),
     )
 
@@ -67,7 +68,12 @@ def build_weight_source(
     if source == "sheet":
         return build_sheet_weights(hl, config, ensure_update=ensure_update, clock=clock)
     return ApiWeights(
-        hl=hl, session=build_session(), store=store, clock=clock, config=config
+        hl=hl,
+        session=build_session(),
+        store=store,
+        clock=clock,
+        config=config,
+        ensure_update=ensure_update,
     )
 
 

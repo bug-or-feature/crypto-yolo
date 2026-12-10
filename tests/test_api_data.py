@@ -1,6 +1,9 @@
 import json
+from datetime import UTC, datetime, timedelta
 
 import pandas as pd
+import pytest
+import requests
 
 from yolo.api_weights import HISTORY_KEY, ApiWeights
 
@@ -139,3 +142,103 @@ class TestUpdateHistory:
         api_weights.update_history()
 
         assert len(pd.read_parquet(tmp_path / HISTORY_KEY)) == len(original)
+
+
+class TestWaitForReady:
+    @pytest.fixture
+    def history(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        (tmp_path / "data_api").mkdir()
+
+        def write(day):
+            index = pd.MultiIndex.from_tuples(
+                [(pd.Timestamp(day), "ADAUSDT")], names=["date", "ticker"]
+            )
+            columns = ("price", "momentum", "trend", "carry", "vol", "combo")
+            pd.DataFrame({c: [0.1] for c in columns}, index=index).to_parquet(
+                tmp_path / HISTORY_KEY
+            )
+
+        return write
+
+    @staticmethod
+    def _today():
+        return datetime.now(UTC).strftime("%Y-%m-%d")
+
+    @staticmethod
+    def _yesterday():
+        return (datetime.now(UTC) - timedelta(days=1)).strftime("%Y-%m-%d")
+
+    def test_does_not_fetch_when_history_is_current(
+        self, api_weights, history, monkeypatch
+    ):
+        history(self._today())
+        calls = []
+        monkeypatch.setattr(ApiWeights, "update_history", lambda self: calls.append(1))
+
+        api_weights.prepare()
+
+        assert calls == []
+
+    def test_refetches_until_todays_weights_are_published(
+        self, api_weights, history, monkeypatch
+    ):
+        history(self._yesterday())
+        today = self._today()
+        calls = []
+
+        def publish_on_third_try(self):
+            calls.append(1)
+            if len(calls) == 3:
+                history(today)
+
+        monkeypatch.setattr(ApiWeights, "update_history", publish_on_third_try)
+
+        api_weights.prepare()
+
+        assert len(calls) == 3
+
+    def test_api_errors_while_waiting_are_retried(
+        self, api_weights, history, monkeypatch
+    ):
+        history(self._yesterday())
+        today = self._today()
+        calls = []
+
+        def flaky(self):
+            calls.append(1)
+            if len(calls) == 1:
+                raise requests.ConnectionError("down")
+            if len(calls) == 2:
+                raise RuntimeError("RW API historical returned no usable data")
+            history(today)
+
+        monkeypatch.setattr(ApiWeights, "update_history", flaky)
+
+        api_weights.prepare()
+
+        assert len(calls) == 3
+
+    def test_gives_up_after_the_configured_attempts(
+        self, api_weights, history, monkeypatch
+    ):
+        history(self._yesterday())
+        calls = []
+        monkeypatch.setattr(ApiWeights, "update_history", lambda self: calls.append(1))
+
+        with pytest.raises(TimeoutError):
+            api_weights.prepare()
+
+        assert len(calls) == api_weights.config.weights_refresh_attempts
+
+    def test_without_ensure_update_fetches_once_and_does_not_wait(
+        self, api_weights, history, monkeypatch
+    ):
+        history(self._yesterday())
+        api_weights.ensure_update = False
+        calls = []
+        monkeypatch.setattr(ApiWeights, "update_history", lambda self: calls.append(1))
+
+        api_weights.prepare()
+
+        assert len(calls) == 1

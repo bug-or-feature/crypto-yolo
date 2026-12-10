@@ -319,8 +319,19 @@ class TestConfigSafetyFields:
         assert config.dry_run is True
         assert config.max_trade_usd == 500.0
         assert config.max_total_usd == 2500.0
-        assert config.sheet_refresh_attempts == 2
+        assert config.weights_refresh_attempts == 2
         assert config.timezone == "Australia/Sydney"
+
+    def test_weights_refresh_settings_override_the_legacy_name(self):
+        config = Config.from_env(
+            {
+                "SHEET_REFRESH_ATTEMPTS": "2",
+                "WEIGHTS_REFRESH_ATTEMPTS": "9",
+                "WEIGHTS_REFRESH_WAIT_SECONDS": "30",
+            }
+        )
+        assert config.weights_refresh_attempts == 9
+        assert config.weights_refresh_wait_seconds == 30.0
 
     def test_dry_run_defaults_off(self):
         assert Config.from_env({}).dry_run is False

@@ -7,6 +7,7 @@ from googleapiclient.errors import HttpError
 
 from yolo import logger
 from yolo.domain import ROW_MAP, Trades
+from yolo.freshness import wait_until_fresh
 from yolo.hl_account import HLAccount
 from yolo.util import utc_now
 
@@ -25,6 +26,7 @@ class SheetWeights:
         clock: Callable[[], datetime] = utc_now,
         on_close: Callable[[], None] | None = None,
         max_refresh_attempts: int = 5,
+        refresh_wait_seconds: float = 60,
     ):
         self.sheets = sheets
         self.ss_id = ss_id
@@ -33,6 +35,7 @@ class SheetWeights:
         self.clock = clock
         self._on_close = on_close
         self.max_refresh_attempts = max_refresh_attempts
+        self.refresh_wait_seconds = refresh_wait_seconds
 
     def prepare(self) -> None:
         self.update_balances(self.hl.balance())
@@ -148,7 +151,6 @@ class SheetWeights:
         self.update_values("Q1", [["FALSE"]])
         time.sleep(5)
         self.update_values("Q1", [["TRUE"]])
-        time.sleep(60)
 
     def get_last_refresh(self) -> datetime:
         cells = (
@@ -164,17 +166,14 @@ class SheetWeights:
 
     def wait_for_ready(self):
         logger.info("Checking YOLO weights update timestamp")
-        attempts = 0
-        while self.waiting_for_api():
-            if attempts >= self.max_refresh_attempts:
-                raise TimeoutError(
-                    f"Sheet still stale after {attempts} refresh attempts"
-                )
-            attempts += 1
-            logger.info(
-                f"Refresh attempt {attempts}/{self.max_refresh_attempts}: "
-                f"Sheet last refreshed {self.get_last_refresh().date()}, "
-                f"today is {self.clock().date()}: triggering refresh"
-            )
-            self.trigger_refresh()
-        logger.info("Sheet weights are up to date for today")
+        wait_until_fresh(
+            lambda: not self.waiting_for_api(),
+            self.trigger_refresh,
+            what="Sheet weights",
+            attempts=self.max_refresh_attempts,
+            wait_seconds=self.refresh_wait_seconds,
+            status=lambda: (
+                f"last refreshed {self.get_last_refresh().date()}, "
+                f"today is {self.clock().date()}"
+            ),
+        )

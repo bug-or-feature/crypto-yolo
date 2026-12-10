@@ -95,7 +95,9 @@ def yolo_instance(hl):
 
 @pytest.fixture
 def sheet_weights(hl):
-    return SheetWeights(sheets=FakeSheets(), ss_id="test-sheet-id", hl=hl)
+    return SheetWeights(
+        sheets=FakeSheets(), ss_id="test-sheet-id", hl=hl, refresh_wait_seconds=0
+    )
 
 
 @pytest.fixture
@@ -105,7 +107,10 @@ def api_weights(hl):
         session=requests.Session(),
         store=Store("."),
         config=Config(
-            momentum_multiplier=1.1, trend_multiplier=1.1, carry_multiplier=0.8
+            momentum_multiplier=1.1,
+            trend_multiplier=1.1,
+            carry_multiplier=0.8,
+            weights_refresh_wait_seconds=0,
         ),
     )
 

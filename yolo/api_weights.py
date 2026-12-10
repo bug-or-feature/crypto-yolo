@@ -1,7 +1,7 @@
 import json
 import os
 from collections.abc import Callable
-from datetime import datetime
+from datetime import date, datetime
 
 import pandas as pd
 import requests
@@ -9,6 +9,7 @@ import requests
 from yolo import logger
 from yolo.config import Config
 from yolo.domain import MAX_DECIMALS, ROW_MAP, Trades
+from yolo.freshness import wait_until_fresh
 from yolo.hl_account import HLAccount
 from yolo.store import Store
 from yolo.util import print_full, utc_now
@@ -38,8 +39,10 @@ class ApiWeights:
         store: Store,
         clock: Callable[[], datetime] = utc_now,
         config: Config | None = None,
+        ensure_update: bool = True,
     ):
         self.config = config or Config()
+        self.ensure_update = ensure_update
         self.hl = hl
         self.session = session
         self.store = store
@@ -47,7 +50,41 @@ class ApiWeights:
         self.last_weights_df: pd.DataFrame | None = None
 
     def prepare(self) -> None:
-        self.update_history()
+        if self.ensure_update:
+            self.wait_for_ready()
+        else:
+            self.update_history()
+
+    def latest_history_date(self) -> date | None:
+        history_df = self.store.read_parquet(HISTORY_KEY)
+        if history_df.empty:
+            return None
+        return pd.Timestamp(history_df.index.get_level_values(0).max()).date()
+
+    def is_current(self) -> bool:
+        latest = self.latest_history_date()
+        return latest is not None and latest >= self.clock().date()
+
+    def _refresh_history(self) -> None:
+        try:
+            self.update_history()
+        except (requests.RequestException, RuntimeError) as e:
+            # the RW job may be late, down or restarting; keep waiting
+            logger.warning(f"History refresh failed, will retry: {e}")
+
+    def wait_for_ready(self) -> None:
+        logger.info("Checking YOLO API weights are published for today")
+        wait_until_fresh(
+            self.is_current,
+            self._refresh_history,
+            what="API weights",
+            attempts=self.config.weights_refresh_attempts,
+            wait_seconds=self.config.weights_refresh_wait_seconds,
+            status=lambda: (
+                f"latest history {self.latest_history_date()}, "
+                f"today is {self.clock().date()}"
+            ),
+        )
 
     def sync(self) -> None:
         pass

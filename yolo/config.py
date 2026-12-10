@@ -22,7 +22,9 @@ class Config:
     fill_wait_attempts: int = 5
     fill_wait_seconds: int = 10
     max_order_errors: int = 6
-    sheet_refresh_attempts: int = 5
+    # how long to wait for today's weights (sheet or API) before giving up
+    weights_refresh_attempts: int = 5
+    weights_refresh_wait_seconds: float = 60.0
     lock_ttl_minutes: int = 120
     dry_run: bool = False
     shadow_compare: bool = False
@@ -80,8 +82,14 @@ class Config:
             fill_wait_attempts=int(env.get("FILL_WAIT_ATTEMPTS", d.fill_wait_attempts)),
             fill_wait_seconds=int(env.get("FILL_WAIT_SECONDS", d.fill_wait_seconds)),
             max_order_errors=int(env.get("MAX_ORDER_ERRORS", d.max_order_errors)),
-            sheet_refresh_attempts=int(
-                env.get("SHEET_REFRESH_ATTEMPTS", d.sheet_refresh_attempts)
+            weights_refresh_attempts=int(
+                env.get(
+                    "WEIGHTS_REFRESH_ATTEMPTS",
+                    env.get("SHEET_REFRESH_ATTEMPTS", d.weights_refresh_attempts),
+                )
+            ),
+            weights_refresh_wait_seconds=float(
+                env.get("WEIGHTS_REFRESH_WAIT_SECONDS", d.weights_refresh_wait_seconds)
             ),
             lock_ttl_minutes=int(env.get("LOCK_TTL_MINUTES", d.lock_ttl_minutes)),
             dry_run=env.get("DRY_RUN", "").lower() in TRUTHY,
