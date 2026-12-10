@@ -22,6 +22,7 @@ class TestGetHistoricOrders:
                 "limitPx": "60000",
                 "tif": "Alo",
                 "timestamp": _ts_ms(datetime(2026, 8, 1, 12, 0, tzinfo=UTC)),
+                "cloid": "0x594f4c4f000000000000000000000001",
             },
             "status": "resting",
         }
@@ -76,6 +77,7 @@ class TestGetHistoricOrders:
         assert len(orders) == 1
         assert orders[0].coin == "BTC"
         assert orders[0].oid == 1
+        assert orders[0].cloid == "0x594f4c4f000000000000000000000001"
 
     def test_accepts_datetime_as_well_as_string(self, yolo_instance):
         in_date = {

@@ -85,6 +85,7 @@ class Reporter:
                 tif=raw["tif"],
                 time=placed,
                 status=entry["status"],
+                cloid=raw.get("cloid"),
             )
             if order.size != "0.0" and order.status != "canceled":
                 orders.append(order)

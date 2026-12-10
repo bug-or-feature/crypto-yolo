@@ -131,6 +131,70 @@ class TestCombineLegacy:
         assert daily_files.combine_legacy(store, "orders") == (1, 1)
         assert len(pd.read_csv(tmp_path / "data" / "yolo_orders.csv")) == 2
 
+    def test_legacy_column_names_are_folded_into_the_current_ones(self, tmp_path):
+        store = Store(str(tmp_path))
+        _legacy(
+            tmp_path,
+            "fills",
+            "2025-10-26",
+            {"oid": [1], "price": [1.0], "size": [2.0], "time": ["t1"]},
+        )
+        daily_files.write_day(
+            store,
+            "fills",
+            _day(
+                "oid", **{"2": {"fill_price": 3.0, "fill_size": 4.0, "fill_time": "t2"}}
+            ),
+            "2026-08-01",
+        )
+
+        daily_files.combine_legacy(store, "fills")
+
+        combined = pd.read_csv(tmp_path / "data" / "yolo_fills.csv")
+        assert list(combined.columns) == [
+            "date",
+            "oid",
+            "fill_price",
+            "fill_size",
+            "fill_time",
+        ]
+        assert list(combined["fill_price"]) == [1.0, 3.0]
+        assert list(combined["fill_time"]) == ["t1", "t2"]
+
+    def test_rerun_repairs_a_combined_file_that_has_both_name_sets(self, tmp_path):
+        path = tmp_path / "data" / "yolo_orders.csv"
+        path.parent.mkdir()
+        pd.DataFrame(
+            {
+                "date": ["2025-10-26", "2026-08-01"],
+                "oid": [1, 2],
+                "size": [5.0, None],
+                "order_size": [None, 6.0],
+            }
+        ).to_csv(path, index=False)
+
+        daily_files.combine_legacy(Store(str(tmp_path)), "orders")
+
+        repaired = pd.read_csv(path)
+        assert list(repaired.columns) == ["date", "oid", "order_size"]
+        assert list(repaired["order_size"]) == [5.0, 6.0]
+
+    def test_order_ids_stay_integers_when_some_days_have_none(self, tmp_path):
+        store = Store(str(tmp_path))
+        _legacy(tmp_path, "fills", "2025-10-26", {"coin": ["ADA"], "price": [1.0]})
+        daily_files.write_day(
+            store,
+            "fills",
+            _day("oid", **{"218201159779": {"coin": "ADA"}}),
+            "2026-08-01",
+        )
+
+        daily_files.combine_legacy(store, "fills")
+
+        text = (tmp_path / "data" / "yolo_fills.csv").read_text()
+        assert "218201159779\n" in text or "218201159779," in text
+        assert "218201159779.0" not in text
+
     def test_kinds_do_not_pick_up_each_others_files(self, tmp_path):
         store = Store(str(tmp_path))
         _legacy(

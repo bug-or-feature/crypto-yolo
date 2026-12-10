@@ -12,6 +12,34 @@ INDEX_COLUMNS = {
 }
 
 
+# column names used before the per-day files were renamed, mapped to the current ones
+LEGACY_COLUMNS = {
+    "orders": {"size": "order_size", "time": "order_time"},
+    "fills": {"price": "fill_price", "size": "fill_size", "time": "fill_time"},
+}
+
+
+def _normalise(kind: str, df: pd.DataFrame) -> pd.DataFrame:
+    """Fold legacy column names into the current ones, keeping the current values."""
+    for old, new in LEGACY_COLUMNS.get(kind, {}).items():
+        if old not in df.columns:
+            continue
+        if new in df.columns:
+            df[new] = df[new].combine_first(df[old])
+            df = df.drop(columns=old)
+        else:
+            df = df.rename(columns={old: new})
+    return df
+
+
+def _coerce_ids(kind: str, df: pd.DataFrame) -> pd.DataFrame:
+    """Keep numeric order ids as integers even where some rows have none."""
+    column = INDEX_COLUMNS[kind]
+    if kind in ("orders", "fills") and column in df.columns:
+        df[column] = pd.to_numeric(df[column]).astype("Int64")
+    return df
+
+
 def key(kind: str) -> str:
     return f"data/yolo_{kind}.csv"
 
@@ -23,11 +51,13 @@ def legacy_prefix(kind: str) -> str:
 def _read(store: Store, kind: str) -> pd.DataFrame:
     if not store.exists(key(kind)):
         return pd.DataFrame(columns=["date", INDEX_COLUMNS[kind]])
-    return store.read_csv(key(kind), dtype={"date": str})
+    df = _normalise(kind, store.read_csv(key(kind), dtype={"date": str}))
+    return _coerce_ids(kind, df)
 
 
 def _write(store: Store, kind: str, df: pd.DataFrame) -> None:
-    store.write_csv(df.sort_values("date", kind="stable"), key(kind), index=False)
+    df = _coerce_ids(kind, df.sort_values("date", kind="stable"))
+    store.write_csv(df, key(kind), index=False)
 
 
 def has_day(store: Store, kind: str, datestamp: str) -> bool:
@@ -64,10 +94,10 @@ def combine_legacy(store: Store, kind: str) -> tuple[int, int]:
         if datestamp in existing:
             skipped += 1
             continue
-        frame = store.read_csv(path)
+        frame = _normalise(kind, store.read_csv(path))
         frame.insert(0, "date", datestamp)
         frames.append(frame)
-    if frames:
+    if frames or store.exists(key(kind)):
         parts = [p for p in (_read(store, kind), *frames) if not p.empty]
         _write(store, kind, pd.concat(parts, ignore_index=True))
     logger.info(f"{kind}: combined {len(frames)} days, skipped {skipped} present")
