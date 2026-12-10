@@ -9,6 +9,7 @@ description = "Auto trade YOLO strategy"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
+    "click>=8.5.1",
     "fsspec>=2024",
     "google-api-python-client>=2,<3",
     "hyperliquid-python-sdk>=0,<1",
@@ -20,7 +21,7 @@ dependencies = [
 ]
 
 [project.scripts]
-yolo = "yolo.cli:main"
+yolo = "yolo.cli:entrypoint"
 yolo-run = "yolo.cli:run"
 yolo-pos = "yolo.cli:positions"
 

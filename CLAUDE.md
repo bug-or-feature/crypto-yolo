@@ -11,8 +11,8 @@ An automated trading bot that runs the "YOLO" strategy on Hyperliquid (a perps D
 - Install deps: `uv sync` (uv.lock is present; pyproject uses `flit_core` as the build backend).
   Requires Python 3.14 (see `.python-version`).
 - Console scripts (defined in `pyproject.toml`, installed into `.venv/bin`):
-  - `yolo <command>` → `yolo.cli:main` — argparse CLI; `yolo --help` lists the commands (`run`, `positions`, `trades`, `report`, `stats`, `fills`, `manual-order`, `update-history`, `shadow`, `shadow-status`, ...).
-  - `yolo run` flags: `--source sheet|api` (override `WEIGHT_SOURCE`), `--skip COIN...` (leave coins untouched), `--dry-run` (send and cancel nothing), `--force` (run even if today's run already completed). Previews without trading: `yolo trades --source api`, `yolo shadow --no-record`.
+  - `yolo <command>` → `yolo.cli:entrypoint` — click CLI (`cli` group in `yolo/cli.py`, config in `ctx.obj`; `main(argv)` returns the exit code for tests); `yolo --help` lists the commands (`run`, `positions`, `trades`, `report`, `stats`, `fills`, `manual-order`, `update-history`, `shadow`, `shadow-status`, ...).
+  - `yolo run` flags: `--source sheet|api` (override `WEIGHT_SOURCE`), `--skip COIN` (repeatable, leaves coins untouched), `--dry-run` (send and cancel nothing), `--force` (run even if today's run already completed). Previews without trading: `yolo trades --source api`, `yolo shadow --no-record`.
   - `yolo-run` → `yolo.cli:run` — runs a full rebalance cycle (same as `yolo run`).
   - `yolo-pos` → `yolo.cli:positions` — pushes current HL positions/balances to the sheet.
 - Tests: `uv run pytest` (coverage floor is enforced from `pyproject.toml`). Regression tests for past incidents are in `tests/test_regressions.py`; safety behaviour is in `tests/test_safety.py`.

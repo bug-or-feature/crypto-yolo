@@ -1,4 +1,3 @@
-import argparse
 import signal
 import sys
 from collections.abc import Sequence
@@ -6,6 +5,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta
 
+import click
 import pandas as pd
 from dotenv import load_dotenv
 from googleapiclient.errors import HttpError
@@ -25,6 +25,14 @@ from yolo.util import print_full
 
 # anything else is a programming error and surfaces as an uncaught traceback
 EXPECTED_FAILURES = (*API_ERRORS, RuntimeError, HttpError)
+
+DATE = click.DateTime(formats=["%Y-%m-%d"])
+DATETIME = click.DateTime(
+    formats=["%Y-%m-%d", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S"]
+)
+SOURCE = click.Choice(WEIGHT_SOURCES)
+
+pass_config = click.make_pass_decorator(Config)
 
 
 @contextmanager
@@ -64,84 +72,12 @@ def _shadow_compare(config: Config, yolo: Yolo):
             api.close()
 
 
-def _rebalance(config: Config, args):
-    with yolo_session(config, source=args.source) as yolo:
+def _rebalance(config: Config, source: str | None, skip: Sequence[str]):
+    with yolo_session(config, source=source) as yolo:
         yolo.start()
         if config.shadow_compare and isinstance(yolo.weights, SheetWeights):
             _shadow_compare(config, yolo)
-        yolo.do_yolo_orders(skip=args.skip)
-
-
-def cmd_run(config: Config, args):
-    if args.dry_run:
-        config = replace(config, dry_run=True)
-    if config.dry_run:
-        logger.info("DRY RUN: no orders will be sent or cancelled, no run marker kept")
-        _rebalance(config, args)
-        return
-
-    guard = RunGuard(
-        Store(config.data_dir),
-        lock_ttl=timedelta(minutes=config.lock_ttl_minutes),
-        clock=build_clock(config),
-    )
-    if guard.completed() and not args.force:
-        logger.info("Today's run already completed, nothing to do (--force to rerun)")
-        return
-    with guard.running(), terminate_as_exit():
-        _rebalance(config, args)
-        guard.mark_completed()
-
-
-def cmd_positions(config: Config, args):
-    with yolo_session(config, source="sheet", ensure_update=False) as yolo:
-        if args.coin:
-            yolo.weights.update_position_for_coin(args.coin)
-        else:
-            yolo.weights.sync()
-
-
-def cmd_trades(config: Config, args):
-    with yolo_session(config, source=args.source, ensure_update=False) as yolo:
-        df = pd.DataFrame.from_dict(yolo.weights.get_trades(), orient="index")
-        df["side"] = df["trade"].map(direction_category)
-        df["trade"] = abs(df["trade"])
-        df["trade_val"] = abs(df["trade_val"])
-        print_full(df)
-
-
-def cmd_report(config: Config, args):
-    with yolo_session(config, with_weights=False) as yolo:
-        yolo.reporter.report(write_csv=True)
-
-
-def cmd_stats(config: Config, args):
-    with yolo_session(config, with_weights=False) as yolo:
-        yolo.reporter.report_stats(datestamp=args.date, write_csv=True)
-
-
-def cmd_fills(config: Config, args):
-    with yolo_session(config, with_weights=False) as yolo:
-        df = yolo.reporter.get_recent_fills(start_time=args.start, end_time=args.end)
-        print_full(df)
-
-
-def cmd_historic_orders(config: Config, args):
-    with yolo_session(config, with_weights=False) as yolo:
-        print_full(pd.DataFrame(yolo.reporter.get_historic_orders(args.date)))
-
-
-def cmd_order_status(config: Config, args):
-    with yolo_session(config, with_weights=False) as yolo:
-        status = yolo.hl.info.query_order_by_oid(yolo.hl.address, args.oid)
-        logger.info(f"order_status for {args.oid}: {status}")
-
-
-def cmd_manual_order(config: Config, args):
-    with yolo_session(config, with_weights=False) as yolo:
-        yolo.do_manual_order(
-            coin=args.coin, raw_size=args.size, side=args.side, tif=args.tif
-        )
+        yolo.do_yolo_orders(skip=list(skip))
 
 
 def _api_weights(yolo: Yolo) -> ApiWeights:
@@ -149,28 +85,196 @@ def _api_weights(yolo: Yolo) -> ApiWeights:
     return yolo.weights
 
 
-def cmd_update_history(config: Config, args):
+class YoloGroup(click.Group):
+    """Logs command failures and maps expected ones to exit code 1."""
+
+    def invoke(self, ctx: click.Context):
+        try:
+            return super().invoke(ctx)
+        except click.ClickException, click.exceptions.Exit, click.Abort:
+            raise
+        except EXPECTED_FAILURES:
+            logger.exception(f"yolo {ctx.invoked_subcommand} failed")
+            ctx.exit(1)
+        except Exception:
+            logger.critical(
+                f"yolo {ctx.invoked_subcommand} hit an unexpected error", exc_info=True
+            )
+            raise
+
+
+@click.group(cls=YoloGroup)
+@click.pass_context
+def cli(ctx: click.Context):
+    """YOLO trading bot."""
+    load_dotenv()
+    config = Config.from_env()
+    configure_logging(config.log_level)
+    ctx.obj = config
+
+
+@cli.command("run")
+@click.option("--source", type=SOURCE, help="Override WEIGHT_SOURCE.")
+@click.option(
+    "--skip",
+    multiple=True,
+    metavar="COIN",
+    help="Coin to leave untouched (repeatable).",
+)
+@click.option("--dry-run", is_flag=True, help="Log orders, send none.")
+@click.option("--force", is_flag=True, help="Run even if done today.")
+@pass_config
+def run_command(
+    config: Config,
+    source: str | None,
+    skip: tuple[str, ...],
+    dry_run: bool,
+    force: bool,
+):
+    """Run a full rebalance cycle."""
+    if dry_run:
+        config = replace(config, dry_run=True)
+    if config.dry_run:
+        logger.info("DRY RUN: no orders will be sent or cancelled, no run marker kept")
+        _rebalance(config, source, skip)
+        return
+
+    guard = RunGuard(
+        Store(config.data_dir),
+        lock_ttl=timedelta(minutes=config.lock_ttl_minutes),
+        clock=build_clock(config),
+    )
+    if guard.completed() and not force:
+        logger.info("Today's run already completed, nothing to do (--force to rerun)")
+        return
+    with guard.running(), terminate_as_exit():
+        _rebalance(config, source, skip)
+        guard.mark_completed()
+
+
+@cli.command("positions")
+@click.option("--coin", help="Only update this coin's position.")
+@pass_config
+def positions_command(config: Config, coin: str | None):
+    """Push HL positions and balances to the sheet."""
+    with yolo_session(config, source="sheet", ensure_update=False) as yolo:
+        if coin:
+            yolo.weights.update_position_for_coin(coin)
+        else:
+            yolo.weights.sync()
+
+
+@cli.command("trades")
+@click.option("--source", type=SOURCE, help="Override WEIGHT_SOURCE.")
+@pass_config
+def trades_command(config: Config, source: str | None):
+    """Print the current trade targets."""
+    with yolo_session(config, source=source, ensure_update=False) as yolo:
+        df = pd.DataFrame.from_dict(yolo.weights.get_trades(), orient="index")
+        df["side"] = df["trade"].map(direction_category)
+        df["trade"] = abs(df["trade"])
+        df["trade_val"] = abs(df["trade_val"])
+        print_full(df)
+
+
+@cli.command("report")
+@pass_config
+def report_command(config: Config):
+    """Write today's orders and fills."""
+    with yolo_session(config, with_weights=False) as yolo:
+        yolo.reporter.report(write_csv=True)
+
+
+@cli.command("stats")
+@click.option("--date", "day", type=DATE, help="Day to summarise (default today).")
+@pass_config
+def stats_command(config: Config, day: datetime | None):
+    """Write the daily summary."""
+    datestamp = day.strftime("%Y-%m-%d") if day else None
+    with yolo_session(config, with_weights=False) as yolo:
+        yolo.reporter.report_stats(datestamp=datestamp, write_csv=True)
+
+
+@cli.command("fills")
+@click.option("--start", type=DATETIME, help="ISO start time (default 09:00 today).")
+@click.option("--end", type=DATETIME, help="ISO end time.")
+@pass_config
+def fills_command(config: Config, start: datetime | None, end: datetime | None):
+    """Print recent fills."""
+    with yolo_session(config, with_weights=False) as yolo:
+        print_full(yolo.reporter.get_recent_fills(start_time=start, end_time=end))
+
+
+@cli.command("historic-orders")
+@click.option("--date", "day", type=DATE, help="Day to list (default today).")
+@pass_config
+def historic_orders_command(config: Config, day: datetime | None):
+    """Print a day's orders."""
+    with yolo_session(config, with_weights=False) as yolo:
+        print_full(pd.DataFrame(yolo.reporter.get_historic_orders(day)))
+
+
+@cli.command("order-status")
+@click.argument("oid", type=int)
+@pass_config
+def order_status_command(config: Config, oid: int):
+    """Look up an order by id."""
+    with yolo_session(config, with_weights=False) as yolo:
+        status = yolo.hl.info.query_order_by_oid(yolo.hl.address, oid)
+        logger.info(f"order_status for {oid}: {status}")
+
+
+@cli.command("manual-order")
+@click.argument("coin")
+@click.argument("size", type=float)
+@click.option("--side", type=click.Choice(["B", "A"]), default="B", show_default=True)
+@click.option("--tif", default="Alo", show_default=True)
+@pass_config
+def manual_order_command(config: Config, coin: str, size: float, side: str, tif: str):
+    """Place a single limit order."""
+    with yolo_session(config, with_weights=False) as yolo:
+        yolo.do_manual_order(coin=coin, raw_size=size, side=side, tif=tif)
+
+
+@cli.command("update-history")
+@pass_config
+def update_history_command(config: Config):
+    """Append the latest API history."""
     with yolo_session(config, source="api") as yolo:
         _api_weights(yolo).update_history()
 
 
-def cmd_write_history(config: Config, args):
+@cli.command("write-history")
+@click.option("--days", type=int, default=10, show_default=True)
+@pass_config
+def write_history_command(config: Config, days: int):
+    """Rebuild history from the API."""
     with yolo_session(config, source="api") as yolo:
-        print_full(_api_weights(yolo).write_unrounded_history(days=args.days).tail(20))
+        print_full(_api_weights(yolo).write_unrounded_history(days=days).tail(20))
 
 
-def cmd_save_api(config: Config, args):
+@cli.command("save-api")
+@pass_config
+def save_api_command(config: Config):
+    """Snapshot the API endpoints to JSON."""
     with yolo_session(config, source="api") as yolo:
         for endpoint in ("weights", "volatilities", "historical"):
             _api_weights(yolo).save_api_data(endpoint)
 
 
-def cmd_weights(config: Config, args):
+@cli.command("weights")
+@pass_config
+def weights_command(config: Config):
+    """Print the API-derived weights table."""
     with yolo_session(config, source="api") as yolo:
         print_full(_api_weights(yolo).build_weights_df())
 
 
-def cmd_shadow(config: Config, args):
+@cli.command("shadow")
+@click.option("--no-record", is_flag=True, help="Print only, keep no log.")
+@pass_config
+def shadow_command(config: Config, no_record: bool):
+    """Compare sheet and API trade targets, no orders."""
     sheet = build_yolo(config, source="sheet")
     api = build_yolo(config, source="api")
     try:
@@ -182,16 +286,20 @@ def cmd_shadow(config: Config, args):
             config,
             sheet.store,
             sheet.clock(),
-            write=not args.no_record,
+            write=not no_record,
         )
     finally:
         sheet.shutdown()
         api.shutdown()
 
 
-def cmd_shadow_status(config: Config, args):
+@cli.command("shadow-status")
+@click.option("--days", type=int, default=14, show_default=True)
+@pass_config
+def shadow_status_command(config: Config, days: int):
+    """Show the sheet/API agreement log."""
     store = Store(config.data_dir)
-    print_full(read_log(store).tail(args.days))
+    print_full(read_log(store).tail(days))
     streak, ready = shadow_status(store, config.shadow_required_days)
     logger.info(
         f"{streak} consecutive days of agreement (need {config.shadow_required_days}): "
@@ -199,92 +307,28 @@ def cmd_shadow_status(config: Config, args):
     )
 
 
-def cmd_combine_daily(config: Config, args):
+@cli.command("combine-daily")
+@pass_config
+def combine_daily_command(config: Config):
+    """Merge the per-day initial state, orders, fills and summary CSVs."""
     daily_files.combine_all_legacy(Store(config.data_dir))
 
 
-def _datetime(value: str) -> datetime:
-    return datetime.fromisoformat(value)
-
-
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="yolo", description="YOLO trading bot")
-    sub = parser.add_subparsers(dest="command", required=True)
-
-    def add(name, func, help_text):
-        p = sub.add_parser(name, help=help_text)
-        p.set_defaults(func=func)
-        return p
-
-    p = add("run", cmd_run, "run a full rebalance cycle")
-    p.add_argument("--source", choices=WEIGHT_SOURCES, help="override WEIGHT_SOURCE")
-    p.add_argument("--skip", nargs="*", default=[], help="coins to leave untouched")
-    p.add_argument("--dry-run", action="store_true", help="log orders, send none")
-    p.add_argument("--force", action="store_true", help="run even if done today")
-
-    p = add("positions", cmd_positions, "push HL positions/balances to the sheet")
-    p.add_argument("--coin", help="only update this coin's position")
-
-    p = add("trades", cmd_trades, "print the current trade targets")
-    p.add_argument("--source", choices=WEIGHT_SOURCES, help="override WEIGHT_SOURCE")
-
-    add("report", cmd_report, "write today's orders and fills CSVs")
-
-    p = add("stats", cmd_stats, "write the daily summary CSV")
-    p.add_argument("--date", help="YYYY-MM-DD, default today")
-
-    p = add("fills", cmd_fills, "print recent fills")
-    p.add_argument("--start", type=_datetime)
-    p.add_argument("--end", type=_datetime)
-
-    p = add("historic-orders", cmd_historic_orders, "print a day's orders")
-    p.add_argument("--date", help="YYYY-MM-DD, default today")
-
-    p = add("order-status", cmd_order_status, "look up an order by id")
-    p.add_argument("oid", type=int)
-
-    p = add("manual-order", cmd_manual_order, "place a single limit order")
-    p.add_argument("coin")
-    p.add_argument("size", type=float)
-    p.add_argument("--side", choices=["B", "A"], default="B")
-    p.add_argument("--tif", default="Alo")
-
-    add("update-history", cmd_update_history, "append the latest API history")
-
-    p = add("write-history", cmd_write_history, "rebuild history from the API")
-    p.add_argument("--days", type=int, default=10)
-
-    add("save-api", cmd_save_api, "snapshot the API endpoints to JSON")
-    add("weights", cmd_weights, "print the API-derived weights table")
-    p = add("shadow", cmd_shadow, "compare sheet vs API trade targets, no orders")
-    p.add_argument("--no-record", action="store_true", help="print only, keep no log")
-
-    p = add("shadow-status", cmd_shadow_status, "show the sheet/API agreement log")
-    p.add_argument("--days", type=int, default=14)
-
-    add(
-        "combine-daily",
-        cmd_combine_daily,
-        "merge the per-day initial state, orders, fills and summary CSVs",
-    )
-
-    return parser
-
-
 def main(argv: Sequence[str] | None = None) -> int:
-    load_dotenv()
-    args = build_parser().parse_args(argv)
-    config = Config.from_env()
-    configure_logging(config.log_level)
+    """Run the CLI and return the exit code; usage errors exit via SystemExit."""
     try:
-        args.func(config, args)
-    except EXPECTED_FAILURES:
-        logger.exception(f"yolo {args.command} failed")
-        return 1
-    except Exception:
-        logger.critical(f"yolo {args.command} hit an unexpected error", exc_info=True)
-        raise
-    return 0
+        result = cli.main(args=argv, prog_name="yolo", standalone_mode=False)
+    except click.ClickException as exc:
+        exc.show()
+        raise SystemExit(exc.exit_code) from exc
+    except click.Abort as exc:
+        click.echo("Aborted!", err=True)
+        raise SystemExit(1) from exc
+    return result if isinstance(result, int) else 0
+
+
+def entrypoint() -> None:
+    sys.exit(main())
 
 
 def run() -> None:
@@ -296,4 +340,4 @@ def positions() -> None:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    entrypoint()
