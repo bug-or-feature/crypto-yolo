@@ -1,3 +1,4 @@
+import json
 import os
 from collections.abc import Callable
 from datetime import datetime
@@ -34,16 +35,23 @@ def build_clock(config: Config) -> Callable[[], datetime]:
     return lambda: datetime.now(tz)
 
 
+def load_google_credentials() -> service_account.Credentials:
+    """Service account from the GOOGLE_CREDENTIALS_JSON secret, else the key file."""
+    raw = os.environ.get("GOOGLE_CREDENTIALS_JSON")
+    if raw:
+        return service_account.Credentials.from_service_account_info(json.loads(raw))
+    return service_account.Credentials.from_service_account_file(
+        os.environ["GOOGLE_CREDENTIALS_FILE"]
+    )
+
+
 def build_sheet_weights(
     hl: HLAccount,
     config: Config,
     ensure_update: bool = True,
     clock: Callable[[], datetime] | None = None,
 ) -> SheetWeights:
-    creds = service_account.Credentials.from_service_account_file(
-        os.environ["GOOGLE_CREDENTIALS_FILE"]
-    )
-    service = build("sheets", "v4", credentials=creds)
+    service = build("sheets", "v4", credentials=load_google_credentials())
     return SheetWeights(
         sheets=service.spreadsheets(),
         ss_id=os.environ["SPREADSHEET_ID"],

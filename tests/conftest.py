@@ -10,6 +10,26 @@ from yolo.reporting import Reporter
 from yolo.sheet import SheetWeights
 from yolo.store import Store
 
+AMBIENT_SETTINGS = (
+    "HL_ENV",
+    "WEIGHT_SOURCE",
+    "DATA_DIR",
+    "TIMEZONE",
+    "DRY_RUN",
+    "SHADOW_COMPARE",
+    "ALERT_WEBHOOK_URL",
+    "MAX_TRADE_USD",
+    "MAX_TOTAL_USD",
+)
+
+
+@pytest.fixture(autouse=True)
+def isolated_env(monkeypatch):
+    """Keep a developer's .env and shell settings from leaking into tests."""
+    monkeypatch.setattr("yolo.cli.load_dotenv", lambda *args, **kwargs: False)
+    for name in AMBIENT_SETTINGS:
+        monkeypatch.delenv(name, raising=False)
+
 
 @pytest.fixture
 def history_df():

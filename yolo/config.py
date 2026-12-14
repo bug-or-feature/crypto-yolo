@@ -27,6 +27,8 @@ class Config:
     weights_refresh_wait_seconds: float = 60.0
     lock_ttl_minutes: int = 120
     dry_run: bool = False
+    # webhook for failure/summary/missed-run alerts, empty disables
+    alert_webhook_url: str = ""
     shadow_compare: bool = False
     shadow_tolerance_usd: float = 25.0
     shadow_tolerance_pct: float = 0.10
@@ -93,6 +95,7 @@ class Config:
             ),
             lock_ttl_minutes=int(env.get("LOCK_TTL_MINUTES", d.lock_ttl_minutes)),
             dry_run=env.get("DRY_RUN", "").lower() in TRUTHY,
+            alert_webhook_url=env.get("ALERT_WEBHOOK_URL", d.alert_webhook_url),
             shadow_compare=env.get("SHADOW_COMPARE", "").lower() in TRUTHY,
             shadow_tolerance_usd=float(
                 env.get("SHADOW_TOLERANCE_USD", d.shadow_tolerance_usd)

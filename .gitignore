@@ -20,3 +20,9 @@ htmlcov/
 .coverage
 yolo.log
 incidents/*/run.log
+
+# terraform
+terraform/.terraform/
+terraform/*.tfstate*
+terraform/terraform.tfvars
+terraform/*.auto.tfvars

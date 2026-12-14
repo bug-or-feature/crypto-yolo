@@ -24,6 +24,111 @@ What gets written:
 
 A coin agrees if both sources are under `MIN_TRADE_USD`, or their trade values are within `SHADOW_TOLERANCE_USD` (default 25), or they are on the same side and within `SHADOW_TOLERANCE_PCT` (default 0.10) of the larger trade. A day agrees only if every coin does. Possible reasons for a disagreement are `opposite sides`, `only api trades`, `only sheet trades`, `size differs` and `missing from sheet` / `missing from api`.
 
+## Running in a container
+
+Build with `docker build -t yolo .`. The image runs as a non-root user with `yolo` as the entrypoint and `run` as the default command, so `docker run --env-file ... yolo` does a full rebalance and `docker run ... yolo trades` runs any other command. To keep state in object storage add the driver at build time, for example `docker build --build-arg EXTRA_PACKAGES=s3fs -t yolo .`, and set `DATA_DIR=s3://bucket/yolo`.
+
+Secrets and settings come from environment variables supplied by the platform's secret store, never baked into the image:
+
+- `HYPERLIQUID_PK` and `HYPERLIQUID_VAULT` (empty string for the key's own address), or the `_TESTNET_` variants with `HL_ENV=testnet`.
+- `RW_API_KEY` for the API source, `SPREADSHEET_ID` for the sheet source.
+- `GOOGLE_CREDENTIALS_JSON`, the service account key as a JSON string. `GOOGLE_CREDENTIALS_FILE` is only used when this is unset.
+- `ALERT_WEBHOOK_URL`, a Slack or Discord style incoming webhook (JSON body with `text` and `content`). Leave it unset to disable alerts.
+- `DATA_DIR`, which must be persistent (a mounted volume or an object store URL), because the run lock, the completion marker and the API history live there.
+
+## Deploying with Terraform
+
+`terraform/` deploys the image as a job container on a Docker host using the `kreuzwerker/docker` provider. It builds the image from the repo `Dockerfile`, creates a persistent volume `yolo-<hl_env>-data` mounted at `/data` (`DATA_DIR`), and creates a container `yolo-<hl_env>` that runs `yolo run`. The container has no restart policy, so each run is started explicitly and the schedule is left to cron or a platform scheduler.
+
+Setup, from the `terraform/` directory:
+
+1. `cp terraform.tfvars.example terraform.tfvars` and fill it in. `terraform.tfvars` and the state files are gitignored.
+2. `terraform init`, then `terraform validate`, then `terraform plan` and `terraform apply`.
+3. Run the job with `docker start -a yolo-testnet` (or `yolo-mainnet`). Logs are the container's stdout, so `docker logs yolo-testnet` shows them again afterwards.
+
+Variables (all in `variables.tf`):
+
+- `hl_env` (default `testnet`) selects the network, which key pair is used and the container and volume names, so testnet and mainnet are separate deployments with separate locks and completion markers. Use a separate working directory or workspace for each, because they share one state file otherwise.
+- `dry_run` (default `true`) sets `DRY_RUN=1`, which logs orders and sends none. Set it to `false` only after a dry run looks right.
+- `run_on_apply` (default `false`) starts the container as part of `terraform apply`. Leave it off so applying never trades.
+- `run_args` (default empty) is appended to `yolo run`, for example `["--skip", "TRX", "--skip", "XRP"]` to leave those coins untouched, as when testnet lacks them. Changing it replaces the container, so apply and then `docker start -a` as usual. Other flags without their own variable, such as `--force`, go here too. Use `weight_source` rather than `--source`.
+- `weight_source`, `spreadsheet_id`, `google_credentials_json`, `rw_api_key`, `alert_webhook_url` map to the settings of the same names in `example.env`. `hyperliquid_pk` and `hyperliquid_vault` become `HYPERLIQUID_PK` and `HYPERLIQUID_VAULT`, or the `_TESTNET_` variants when `hl_env = "testnet"`.
+- `extra_env` is a map for any other setting from `example.env`, for example `{ MAX_TRADE_USD = "500", MAX_TOTAL_USD = "3000" }`.
+- `extra_packages` adds pip packages to the image, such as `s3fs`, and `docker_host` points at a non-default Docker socket (Docker Desktop on macOS may need `unix:///Users/<you>/.docker/run/docker.sock`).
+
+Notes:
+
+- Secrets are passed to the container as environment variables and are stored in plaintext in `terraform.tfstate`. Keep the state local and out of git, or use a remote backend with encryption.
+- The image is rebuilt on `terraform apply` when `Dockerfile`, `pyproject.toml`, `uv.lock` or any `yolo/**/*.py` changes. Changing the image or environment replaces the container but keeps the data volume.
+- To rerun a job whose container already exists, use `docker start -a <name>` again. A second run on the same day exits without trading unless the command is changed to include `--force`.
+- To go live, set `dry_run = false`, `hl_env = "mainnet"` and apply in a separate mainnet working directory, after testnet runs have passed.
+- `terraform destroy` removes the container, image and data volume. The volume holds the completion markers and run history, so back it up first if you need them.
+
+### Copying files to and from the data volume
+
+The volume is mounted at `/data`, which is the `DATA_DIR` root, so the app's keys land at `/data/data/` (reports), `/data/data_api/` (the API history parquet) and `/data/state/` (run lock and completion markers). The app runs as the non-root `yolo` user (uid 10001). The examples use the testnet names, so substitute `yolo-mainnet-data` and the image name from `terraform output image_id` or your `image_name` variable (default `yolo:local`) as needed.
+
+Copy local files into the volume, for exaFmple your existing `data/` and `data_api/` so the API history and past reports carry over. A throwaway container does the copy as root and then hands ownership to `yolo`, which `docker cp` cannot do (it creates files owned by root, which the app can read but not update):
+
+```
+docker run --rm -u 0 --entrypoint sh -v yolo-testnet-data:/data -v "$PWD":/src:ro yolo:local \
+  -c 'mkdir -p /data/data /data/data_api && cp -a /src/data/. /data/data/ && cp -a /src/data_api/. /data/data_api/ && chown -R yolo /data'
+```
+
+Do not copy `state/` from another environment. A `completed_<today>.json` marker makes the next run exit without trading, and a lock file blocks a run until `LOCK_TTL_MINUTES` passes.
+
+Copy files out of the volume to the host. `docker cp` works on the stopped job container and needs no extra image:
+
+```
+docker cp yolo-testnet:/data/data ./testnet-data-backup
+docker cp yolo-testnet:/data/state ./testnet-state-backup
+```
+
+Look inside the volume, or check a single file:
+
+```
+docker run --rm --entrypoint ls -v yolo-testnet-data:/data yolo:local -la /data/data /data/state
+docker run --rm --entrypoint cat -v yolo-testnet-data:/data yolo:local /data/data/yolo_summary.csv
+```
+
+Remove a stuck run lock (only when no run is active; leave the `completed_<date>.json` markers alone):
+
+```
+docker run --rm -u 0 --entrypoint rm -v yolo-testnet-data:/data yolo:local -f /data/state/run.lock.json
+```
+
+## Alerts
+
+With `ALERT_WEBHOOK_URL` set the bot posts to the webhook when `yolo run` fails (any exception, an oscillation or max-batches abort, a kill-switch, or SIGTERM) and a one-line summary of fills, notional and fees after a successful run. A failure to post is logged and never affects the run. The webhook URL is never logged.
+
+A job that never starts cannot report its own failure, so schedule `yolo check-run --by 10:30` as a second job a little after the expected run time. It alerts and exits 1 if today's completion marker is missing, and does nothing if it is earlier than the given time (in `TIMEZONE`).
+
+## Scheduling
+
+Use the platform's cron (Cloud Run Jobs, ECS scheduled task, Fly machine, a Kubernetes CronJob) with these settings:
+
+- Start the `run` job after the RobotWealth job has had time to publish, which starts at 09:00 UTC. The bot waits up to `WEIGHTS_REFRESH_ATTEMPTS` x `WEIGHTS_REFRESH_WAIT_SECONDS` for fresh weights.
+- Retries off (max retries 0). A rerun is safe because the completion marker stops a second run the same day, but an automatic retry of a half-finished live run is not something to leave to the scheduler.
+- A task timeout longer than the weights wait plus `MAX_BATCHES` x the fill wait, so the platform does not kill it mid-batch. A kill sends SIGTERM, which cancels the bot's own resting orders.
+- Alert on a non-zero exit as well, if the platform can, as a backup to the webhook.
+
+## Testnet smoke runs
+
+Run a second scheduled job from the same image with `HL_ENV=testnet`, the `HYPERLIQUID_TESTNET_*` variables and its own `DATA_DIR`, so its lock and marker never touch mainnet's. Run it for every release before promoting the image to the mainnet job.
+
+## Runbook
+
+- Did today's run happen? `yolo check-run --by 00:00` exits 0 only if it completed, and `state/completed_<date>.json` is the record. Do not delete it to rerun, use `--force` instead.
+- Rerun after a failure: `yolo run`. It resumes from live positions. A stale run lock expires after `LOCK_TTL_MINUTES`.
+- Preview without trading: `yolo run --dry-run`, `yolo trades`.
+- Stop trading: disable the schedule. To block a single run set `MAX_TRADE_USD` very low or `DRY_RUN=1`. Open orders the bot placed are cancelled on failure, and manual or older orders without the `0x594f4c4f` client order id prefix are never touched.
+- Logs go to stdout. Reports are under `data/` (`yolo_orders.csv`, `yolo_fills.csv`, `yolo_summary.csv`), and `yolo stats --date YYYY-MM-DD` regenerates a day's summary.
+- Rollback: redeploy the previous image tag. State is in `DATA_DIR`, not in the image.
+
+## CI
+
+`.github/workflows/ci.yml` runs ruff check and format, mypy, pytest with the coverage floor, and a docker build on every pull request. Nothing in CI trades.
+
 ## Safety settings
 
 `MAX_TRADE_USD` and `MAX_TOTAL_USD` abort a run if one order, or the run's total order value, would exceed them (0 disables). On any failure the bot cancels only its own resting orders. See the "Runtime safety" section of `CLAUDE.md`.

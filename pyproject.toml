@@ -37,11 +37,21 @@ dev = [
 testpaths = ["tests"]
 addopts = "--cov=yolo --cov-report=term-missing:skip-covered"
 
+[tool.mypy]
+ignore_missing_imports = true
+exclude = ["yolo/hacked_hl.py"]
+
 [tool.coverage.run]
 omit = ["yolo/hacked_hl.py"]
 
 [tool.coverage.report]
 fail_under = 75
 
+[tool.ruff]
+extend-exclude = ["examples", "data_old"]
+
 [tool.ruff.lint]
 ignore = []
+
+[tool.ruff.lint.per-file-ignores]
+"yolo/hacked_hl.py" = ["BLE001"]

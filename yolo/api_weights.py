@@ -12,7 +12,7 @@ from yolo.domain import MAX_DECIMALS, ROW_MAP, Trades
 from yolo.freshness import wait_until_fresh
 from yolo.hl_account import HLAccount
 from yolo.store import Store
-from yolo.util import print_full, utc_now
+from yolo.util import utc_now
 
 BASE = "https://api.robotwealth.com/v1/yolo/"
 HISTORY_KEY = "data_api/history_unrounded.parquet"
@@ -95,7 +95,7 @@ class ApiWeights:
     def get_trades(self) -> Trades:
         weights_df = self.build_weights_df()
         return {
-            ticker.removesuffix("USDT"): {
+            str(ticker).removesuffix("USDT"): {
                 "arrival_price": float(row["price"]),
                 "position": float(row["curr_pos"]),
                 "trade": float(row["trade"]),

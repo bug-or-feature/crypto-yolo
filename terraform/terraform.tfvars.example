@@ -1,0 +1,19 @@
+# Copy to terraform.tfvars (gitignored) and fill in. Secrets end up in Terraform state, which is gitignored too.
+hl_env        = "testnet"
+weight_source = "sheet"
+dry_run       = true
+run_on_apply  = false
+# run_args    = ["--skip", "TRX", "--skip", "XRP"]
+
+hyperliquid_pk    = "0xYOUR_PRIVATE_KEY"
+hyperliquid_vault = ""
+
+spreadsheet_id          = "your-spreadsheet-id"
+google_credentials_json = "{\"type\":\"service_account\"}"
+# rw_api_key            = "your-robotwealth-api-key"
+# alert_webhook_url     = "https://hooks.example.com/..."
+
+extra_env = {
+  MAX_TRADE_USD = "500"
+  MAX_TOTAL_USD = "3000"
+}

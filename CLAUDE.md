@@ -19,7 +19,7 @@ An automated trading bot that runs the "YOLO" strategy on Hyperliquid (a perps D
 
 ## Configuration / secrets
 
-Secrets are loaded via `python-dotenv` from a `.env` file (gitignored): `HYPERLIQUID_PK` / `HYPERLIQUID_VAULT` (or the `_TESTNET_` variants), `GOOGLE_CREDENTIALS_FILE`, `SPREADSHEET_ID`, `RW_API_KEY`. `.env.example` lists every setting with comments; copy it to `.env`. `HYPERLIQUID_VAULT` must be present even if empty (empty means the key's own address). Don't read or print `.env`.
+Secrets are loaded via `python-dotenv` from a `.env` file (gitignored): `HYPERLIQUID_PK` / `HYPERLIQUID_VAULT` (or the `_TESTNET_` variants), `GOOGLE_CREDENTIALS_FILE`, `SPREADSHEET_ID`, `RW_API_KEY`. `example.env` lists every setting with comments; copy it to `.env`. `HYPERLIQUID_VAULT` must be present even if empty (empty means the key's own address). Don't read or print `.env`.
 
 The RobotWealth API only accepts its key as an `api_key` query parameter (no header option), so the key is in every request URL. It is kept out of logs by re-raising request and HTTP errors without the URL (`ApiWeights._fetch`) and by capping the `urllib3` logger at WARNING in `yolo/logging_setup.py`. Keep it that way: never log the URL or `resp.url`, and don't use `raise_for_status()` on API responses.
 
@@ -59,7 +59,7 @@ Set `SHADOW_COMPARE=1` and `yolo run` (sheet source) first computes the API sour
 - `Reporter` (`yolo/reporting.py`) — orders/fills/summary CSVs under `data/`.
 - `Store` (`yolo/store.py`) — keyed file storage for those CSV/parquet/JSON files, local or object storage via fsspec.
 - `yolo/domain.py` — `ROW_MAP`, `Order`, `OscillationDetected`, `KillSwitchTriggered` and other shared constants.
-- `yolo/config.py` — the frozen `Config` dataclass; add new settings here, to `from_env()`, to `.env.example` and to this file.
+- `yolo/config.py` — the frozen `Config` dataclass; add new settings here, to `from_env()`, to `example.env` and to this file.
 - `yolo/run_guard.py` — `RunGuard`: run lock and per-day completion marker, stored via `Store`.
 - `yolo/shadow.py` — sheet-vs-API comparison, shadow report and agreement log.
 - `yolo/logging_setup.py` — `configure_logging()`, called once from `cli.main`.
@@ -103,9 +103,15 @@ these files can be used to track problems and chase bugs. If the application cra
 - `Store(".")` resolves against the current directory, so any test that runs the CLI or writes files must `monkeypatch.chdir(tmp_path)` (or use a `Store(str(tmp_path))`).
 - The live wiring in `yolo/factory.py` and `yolo/hl_utils.py` has no tests; it is only exercised by real runs. Check changes there on testnet (`HL_ENV=testnet`) or with `--dry-run`.
 
+## Alerting and deployment
+
+`yolo/alerts.py` posts to `ALERT_WEBHOOK_URL` (empty disables; JSON body with `text` and `content`). `YoloGroup.invoke` alerts when `yolo run` fails (expected or unexpected error, or a non-zero `SystemExit` such as SIGTERM), and `run_command` sends a fills/notional/fees digest after success (`summarise_day`). Posting never raises and never logs the URL (it is a secret). `yolo check-run --by HH:MM` is the dead-man's switch: it alerts and exits 1 if today's completion marker is missing after that time. `GOOGLE_CREDENTIALS_JSON` (the key as a JSON string) takes precedence over `GOOGLE_CREDENTIALS_FILE` (`factory.load_google_credentials`).
+
+The `Dockerfile` is a two-stage build (`uv sync --frozen --no-dev`, non-root user, entrypoint `yolo`, default command `run`; `--build-arg EXTRA_PACKAGES=s3fs` adds an object-store driver). `.github/workflows/ci.yml` runs ruff, mypy, pytest and a docker build. The README has the container, Terraform, scheduling, testnet and runbook sections. `terraform/` deploys the image as a job container on a local Docker host (`kreuzwerker/docker`): the defaults are testnet, `dry_run = true` and `run_on_apply = false`, so applying never trades; secrets are `sensitive` variables that also land in the gitignored state file.
+
 ## Project status
 
-The productionisation plan has six phases: 0 stop the bleeding, 1 repair tests, 2 refactor for deployability, 3 runtime safety, 4 shadow-mode validation, 5 cloud packaging and operations. Phases 0–4 are implemented. Phase 5 is not started: Dockerfile and image (`uv sync --frozen --no-dev`, non-root), secrets from the platform's secret store (Google credentials as a secret, not a file path), a scheduler with retries off and a timeout, alerting on failure and on a missed run, CI (ruff, pytest, mypy, docker build), a testnet scheduled job, and a fuller runbook in `README.md`. The target is a container plus scheduled job, cloud provider not chosen. On failure the intended behaviour is to notify and cancel the bot's own orders; the cancel is done, notification is not (failures are only logged at critical).
+The productionisation plan has six phases: 0 stop the bleeding, 1 repair tests, 2 refactor for deployability, 3 runtime safety, 4 shadow-mode validation, 5 cloud packaging and operations. Phases 0–4 are implemented. Phase 5 is implemented except what depends on the cloud provider, which is not chosen: the scheduled mainnet job (retries off, a timeout, plus a `check-run` job), the testnet scheduled job, the platform secret store wiring and the object-store `DATA_DIR`. The README describes the settings those need.
 
 ## Known open issues (`notes/todo.txt`)
 

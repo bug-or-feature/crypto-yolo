@@ -1,4 +1,5 @@
 from datetime import date, datetime, timedelta
+from typing import Any
 
 import pandas as pd
 
@@ -54,7 +55,7 @@ def compare_trades(
     rows = []
     for coin in sorted(set(sheet) | set(api)):
         s, a = sheet.get(coin), api.get(coin)
-        row = {"coin": coin}
+        row: dict[str, Any] = {"coin": coin}
         for suffix, trade in (("sheet", s), ("api", a)):
             for field in ("arrival_price", "position", "trade", "trade_val"):
                 row[f"{field}_{suffix}"] = trade[field] if trade else float("nan")

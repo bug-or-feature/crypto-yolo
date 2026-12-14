@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta
+from typing import cast
 
 import click
 import pandas as pd
@@ -11,6 +12,7 @@ from dotenv import load_dotenv
 from googleapiclient.errors import HttpError
 
 from yolo import daily_files, logger
+from yolo.alerts import failure_text, send_alert, summarise_day
 from yolo.api_weights import ApiWeights
 from yolo.config import WEIGHT_SOURCES, Config
 from yolo.domain import direction_category
@@ -64,7 +66,13 @@ def _shadow_compare(config: Config, yolo: Yolo):
     try:
         api = build_weight_source(config, yolo.hl, yolo.store, source="api")
         api.prepare()
-        run_shadow(yolo.weights, api, config, yolo.store, yolo.clock())
+        run_shadow(
+            cast(SheetWeights, yolo.weights),
+            cast(ApiWeights, api),
+            config,
+            yolo.store,
+            yolo.clock(),
+        )
     except EXPECTED_FAILURES:
         logger.exception("Shadow comparison failed, continuing with the live run")
     finally:
@@ -85,21 +93,37 @@ def _api_weights(yolo: Yolo) -> ApiWeights:
     return yolo.weights
 
 
+ALERTING_COMMANDS = ("run",)
+
+
+def _alert_failure(ctx: click.Context, error: BaseException):
+    config = ctx.obj
+    if isinstance(config, Config) and ctx.invoked_subcommand in ALERTING_COMMANDS:
+        text = failure_text(ctx.invoked_subcommand, error, build_clock(config)())
+        send_alert(config.alert_webhook_url, text)
+
+
 class YoloGroup(click.Group):
-    """Logs command failures and maps expected ones to exit code 1."""
+    """Logs command failures, alerts on them and maps expected ones to exit code 1."""
 
     def invoke(self, ctx: click.Context):
         try:
             return super().invoke(ctx)
         except click.ClickException, click.exceptions.Exit, click.Abort:
             raise
-        except EXPECTED_FAILURES:
+        except EXPECTED_FAILURES as e:
             logger.exception(f"yolo {ctx.invoked_subcommand} failed")
+            _alert_failure(ctx, e)
             ctx.exit(1)
-        except Exception:
+        except SystemExit as e:
+            if e.code:
+                _alert_failure(ctx, e)
+            raise
+        except Exception as e:
             logger.critical(
                 f"yolo {ctx.invoked_subcommand} hit an unexpected error", exc_info=True
             )
+            _alert_failure(ctx, e)
             raise
 
 
@@ -150,6 +174,45 @@ def run_command(
     with guard.running(), terminate_as_exit():
         _rebalance(config, source, skip)
         guard.mark_completed()
+    _alert_summary(config, guard)
+
+
+def _alert_summary(config: Config, guard: RunGuard):
+    """Daily digest; a failure here must not fail a run that already traded."""
+    try:
+        day = guard.clock().strftime("%Y-%m-%d")
+        send_alert(config.alert_webhook_url, summarise_day(guard.store, day))
+    except OSError, KeyError, ValueError:
+        logger.exception("Could not build the daily summary alert")
+
+
+@cli.command("check-run")
+@click.option(
+    "--by",
+    "deadline",
+    required=True,
+    metavar="HH:MM",
+    help="Alert and exit 1 if today's run has not completed after this time.",
+)
+@pass_config
+def check_run_command(config: Config, deadline: str):
+    """Dead-man's switch: alert if today's run has not completed by a time."""
+    try:
+        by = datetime.strptime(deadline, "%H:%M").time()
+    except ValueError as e:
+        raise click.BadParameter("expected HH:MM", param_hint="--by") from e
+    clock = build_clock(config)
+    guard = RunGuard(Store(config.data_dir), clock=clock)
+    now = clock()
+    if now.time() < by:
+        logger.info(f"Before the {deadline} deadline, nothing to check")
+    elif guard.completed():
+        logger.info("Today's run completed")
+    else:
+        text = f"YOLO has not completed today's run by {deadline} ({now:%Z})."
+        logger.error(text)
+        send_alert(config.alert_webhook_url, text)
+        raise RuntimeError(text)
 
 
 @cli.command("positions")
@@ -278,6 +341,8 @@ def shadow_command(config: Config, no_record: bool):
     sheet = build_yolo(config, source="sheet")
     api = build_yolo(config, source="api")
     try:
+        assert isinstance(sheet.weights, SheetWeights)
+        assert isinstance(api.weights, ApiWeights)
         sheet.weights.prepare()
         api.weights.prepare()
         run_shadow(
@@ -312,6 +377,12 @@ def shadow_status_command(config: Config, days: int):
 def combine_daily_command(config: Config):
     """Merge the per-day initial state, orders, fills and summary CSVs."""
     daily_files.combine_all_legacy(Store(config.data_dir))
+
+
+@cli.command("test-alert")
+@pass_config
+def test_alert(config: Config):
+    send_alert(config.alert_webhook_url, "Testing alerts")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
