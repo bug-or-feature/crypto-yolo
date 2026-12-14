@@ -302,7 +302,7 @@ class ApiWeights:
             }
         )
 
-        print_full(weights_df[["price", "curr_pos", "trade", "trade_val"]])
+        # print_full(weights_df[["price", "curr_pos", "trade", "trade_val"]])
 
         self.last_weights_df = weights_df
         return weights_df
