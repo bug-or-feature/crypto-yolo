@@ -18,8 +18,6 @@ AMBIENT_SETTINGS = (
     "DRY_RUN",
     "SHADOW_COMPARE",
     "ALERT_WEBHOOK_URL",
-    "MAX_TRADE_USD",
-    "MAX_TOTAL_USD",
 )
 
 

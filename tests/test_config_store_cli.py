@@ -78,6 +78,24 @@ class TestConfig:
             Config.from_env(env)
 
 
+def test_loggable_masks_the_alert_webhook():
+    url = "https://hooks.example.com/secret-token"
+    assert Config(alert_webhook_url=url).loggable()["alert_webhook_url"] == "set"
+    assert Config().loggable()["alert_webhook_url"] == "unset"
+    assert "secret-token" not in str(Config(alert_webhook_url=url).loggable())
+
+
+def test_start_logs_every_setting(yolo_instance, monkeypatch, tmp_path, caplog):
+    monkeypatch.chdir(tmp_path)
+    yolo_instance.weights = FakeWeights(
+        {"BTC": {"arrival_price": 1.0, "position": 0.0, "trade": 0.0, "trade_val": 0.0}}
+    )
+    with caplog.at_level("INFO", logger="yolo"):
+        yolo_instance.start()
+    assert "carry_multiplier=1.0" in caplog.text
+    assert "trade_buffer=0.05" in caplog.text
+
+
 def test_debug_logging_keeps_urllib3_quiet():
     import logging
 

@@ -11,11 +11,8 @@ from yolo import daily_files, logger
 from yolo.config import Config
 from yolo.domain import (
     MAX_DECIMALS,
-    MAX_SIDE_REVERSALS,
     ROW_MAP,
-    KillSwitchTriggered,
     Order,
-    OscillationDetected,
     TargetCheckFailed,
     exposure_summary,
     target_deviation_check,
@@ -66,13 +63,7 @@ class Yolo:
         self.clock = clock
 
         self.orders: list[Order] = []
-        self.notional_sent = 0.0
         self.untradeable: set[str] = set()
-
-        # track per-coin trade side history and reversal counts to detect
-        # oscillating (flip-flopping) rebalances
-        self.side_history: dict[str, list] = {}
-        self.reversal_counts: dict[str, int] = {}
 
     def start(self):
         """Prepare the weight source and snapshot the day's initial trade targets."""
@@ -83,6 +74,8 @@ class Yolo:
             f"min_trade_usd={cfg.min_trade_usd} max_batches={cfg.max_batches} "
             f"gtc_after_batches={cfg.gtc_after_batches}"
         )
+        settings = "\n".join(f"  {k}={v}" for k, v in cfg.loggable().items())
+        logger.info(f"Settings:\n{settings}")
         logger.info("Step: preparing weight source")
         self.weights.prepare()
         logger.info("Step: weight source ready")
@@ -115,27 +108,6 @@ class Yolo:
     @staticmethod
     def is_buy(side: str):
         return side == "B"
-
-    def _mark_coin_converged(self, coin: str):
-        self.reversal_counts[coin] = 0
-        self.side_history[coin] = []
-
-    def _mark_coin_traded_and_check_oscillation(self, coin: str, side: str):
-        history = self.side_history.setdefault(coin, [])
-
-        if history and history[-1] != side:
-            count = self.reversal_counts.get(coin, 0) + 1
-        else:
-            count = self.reversal_counts.get(coin, 0)
-        self.reversal_counts[coin] = count
-
-        history.append(side)
-        logger.info(
-            f"{coin} side history={history} reversals={count}/{MAX_SIDE_REVERSALS}"
-        )
-
-        if count >= MAX_SIDE_REVERSALS:
-            raise OscillationDetected(coin, history)
 
     def limit_price(self, coin: str) -> float:
         raw_px = float(self.hl.info.all_mids()[coin])
@@ -227,10 +199,9 @@ class Yolo:
                 else:
                     logger.info(
                         f"{coin}: no trade, |trade_val| {abs_trade_val} <= "
-                        f"min {min_trade_usd}, marking converged"
+                        f"min {min_trade_usd}"
                     )
                     orders.add(coin)
-                    self._mark_coin_converged(coin)
                     continue
 
                 side = self.text_side(instr_data["trade_val"])
@@ -246,7 +217,6 @@ class Yolo:
                     continue
                 self.untradeable.discard(coin)
                 limit_price = self.limit_price(coin)
-                self._check_limits(coin, size * limit_price)
 
                 if all_gtc:
                     tif, tif_reason = "Gtc", "all_gtc escalation"
@@ -299,8 +269,6 @@ class Yolo:
                             self.set_time_for_order(order, order_status)
                             order.oid = oid
                             self.orders.append(order)
-                            self.notional_sent += size * limit_price
-                            self._mark_coin_traded_and_check_oscillation(coin, side)
                             logger.info(f"{kind} order status by oid: {order_status}")
                     if "error" in status:
                         self._record_order_error(coin, error_map, status["error"])
@@ -322,20 +290,6 @@ class Yolo:
         )
         if error_map[coin] >= cap:
             raise OrderRejected(f"{coin}: {cap} consecutive rejections, last: {error}")
-
-    def _check_limits(self, coin: str, notional: float) -> None:
-        cfg = self.config
-        if cfg.max_trade_usd and notional > cfg.max_trade_usd:
-            raise KillSwitchTriggered(
-                f"{coin}: order notional {notional:.2f} exceeds "
-                f"MAX_TRADE_USD {cfg.max_trade_usd}"
-            )
-        total = self.notional_sent + notional
-        if cfg.max_total_usd and total > cfg.max_total_usd:
-            raise KillSwitchTriggered(
-                f"{coin}: run notional {total:.2f} would exceed "
-                f"MAX_TOTAL_USD {cfg.max_total_usd}"
-            )
 
     def cancel_own_orders(self) -> int:
         """Cancel resting orders placed by this bot, leaving other orders alone."""
@@ -414,9 +368,6 @@ class Yolo:
 
             order_map = self.create_orders(order_map, skip=skip, all_gtc=all_gtc)
 
-        except OscillationDetected as e:
-            logger.critical(f"{e}")
-            raise
         except Exception:
             logger.exception("Error creating order batch")
             raise

@@ -5,6 +5,11 @@ dry_run       = true
 run_on_apply  = false
 # run_args    = ["--skip", "TRX", "--skip", "XRP"]
 
+# Optional, shown with their defaults
+# image_name     = "yolo:local"
+# extra_packages = ""
+# docker_host    = "unix:///Users/you/.docker/run/docker.sock"
+
 hyperliquid_pk    = "0xYOUR_PRIVATE_KEY"
 hyperliquid_vault = ""
 
@@ -13,7 +18,17 @@ google_credentials_json = "{\"type\":\"service_account\"}"
 # rw_api_key            = "your-robotwealth-api-key"
 # alert_webhook_url     = "https://hooks.example.com/..."
 
+# Any other setting from example.env, as string values. The container has no .env file,
+# so settings you rely on locally must be listed here.
 extra_env = {
-  MAX_TRADE_USD = "500"
-  MAX_TOTAL_USD = "3000"
+  # MOMENTUM_MULTIPLIER = "1.00"
+  # TREND_MULTIPLIER    = "1.00"
+  # CARRY_MULTIPLIER    = "1.00"
+  # TRADE_BUFFER        = "0.05"
+  # MARGIN_REQUIRED     = "0.10"
+  # TARGET_CHECK        = "1"
+  # MIN_TRADE_USD       = "10.0"
+  # TIMEZONE            = "UTC"
+  # LOG_LEVEL           = "INFO"
+  # SHADOW_COMPARE      = "0"
 }

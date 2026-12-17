@@ -8,7 +8,6 @@ from yolo import cli
 from yolo.config import Config
 from yolo.domain import (
     ROW_MAP,
-    KillSwitchTriggered,
     TargetCheckFailed,
     exposure_summary,
     target_deviation_check,
@@ -158,42 +157,6 @@ class TestUntradeableCoin:
         assert btc_yolo.untradeable == {"BTC"}
 
 
-class TestKillSwitches:
-    def test_per_order_limit(self, btc_yolo):
-        btc_yolo.config = Config(max_trade_usd=100.0, target_check=False)
-
-        with pytest.raises(KillSwitchTriggered, match="MAX_TRADE_USD"):
-            btc_yolo.create_orders(skip=_skip_all_but_btc())
-
-        assert btc_yolo.hl.exchange.order_calls == []
-
-    def test_total_limit_counts_earlier_orders(self, btc_yolo):
-        btc_yolo.config = Config(max_total_usd=1000.0, target_check=False)
-        btc_yolo.notional_sent = 800.0
-
-        with pytest.raises(KillSwitchTriggered, match="MAX_TOTAL_USD"):
-            btc_yolo.create_orders(skip=_skip_all_but_btc())
-
-        assert btc_yolo.hl.exchange.order_calls == []
-
-    def test_within_limits_places_order_and_tracks_notional(self, btc_yolo):
-        btc_yolo.config = Config(
-            max_trade_usd=500.0, max_total_usd=1000.0, target_check=False
-        )
-
-        btc_yolo.create_orders(skip=_skip_all_but_btc())
-
-        assert len(btc_yolo.hl.exchange.order_calls) == 1
-        assert btc_yolo.notional_sent == pytest.approx(300.0)
-
-    def test_limits_disabled_by_default(self, btc_yolo):
-        btc_yolo.notional_sent = 1e9
-
-        btc_yolo.create_orders(skip=_skip_all_but_btc())
-
-        assert len(btc_yolo.hl.exchange.order_calls) == 1
-
-
 class TestDryRun:
     def test_sends_and_cancels_nothing_and_stops_after_one_batch(self, btc_yolo):
         btc_yolo.config = Config(dry_run=True, target_check=False)
@@ -310,15 +273,11 @@ class TestConfigSafetyFields:
         config = Config.from_env(
             {
                 "DRY_RUN": "true",
-                "MAX_TRADE_USD": "500",
-                "MAX_TOTAL_USD": "2500",
                 "TIMEZONE": "Australia/Sydney",
                 "SHEET_REFRESH_ATTEMPTS": "2",
             }
         )
         assert config.dry_run is True
-        assert config.max_trade_usd == 500.0
-        assert config.max_total_usd == 2500.0
         assert config.weights_refresh_attempts == 2
         assert config.timezone == "Australia/Sydney"
 

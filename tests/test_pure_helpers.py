@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from yolo.domain import MAX_SIDE_REVERSALS, Order, OscillationDetected
+from yolo.domain import Order
 from yolo.model import Yolo
 from yolo.reporting import Reporter
 
@@ -88,37 +88,3 @@ class TestBuildOrdersDf:
         assert "order_time" in orders_df.columns
         assert "size" not in orders_df.columns
         assert "time" not in orders_df.columns
-
-
-class TestOscillationDetected:
-    def test_attributes_and_message(self):
-        history = ["B", "A", "B", "A"]
-        exc = OscillationDetected("XRP", history)
-        assert exc.coin == "XRP"
-        assert exc.history == history
-        assert "XRP" in str(exc)
-        assert "Oscillation detected" in str(exc)
-
-
-class TestOscillationTracking:
-    def test_multiple_coins_tracked_independently(self, yolo_instance):
-        # SOL alternates enough to approach the threshold, ETH stays one-directional
-        for side in ["B", "A", "B"]:
-            yolo_instance._mark_coin_traded_and_check_oscillation("SOL", side)
-        for side in ["B", "B", "B"]:
-            yolo_instance._mark_coin_traded_and_check_oscillation("ETH", side)
-
-        assert yolo_instance.reversal_counts["SOL"] == MAX_SIDE_REVERSALS - 1
-        assert yolo_instance.reversal_counts["ETH"] == 0
-
-    def test_exact_threshold_boundary_raises_on_nth_reversal(self, yolo_instance):
-        sides = ["B"] + ["A", "B"] * MAX_SIDE_REVERSALS
-        raised = False
-        for side in sides:
-            try:
-                yolo_instance._mark_coin_traded_and_check_oscillation("DOGE", side)
-            except OscillationDetected:
-                raised = True
-                break
-        assert raised
-        assert yolo_instance.reversal_counts["DOGE"] == MAX_SIDE_REVERSALS

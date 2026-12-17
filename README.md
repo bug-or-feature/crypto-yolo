@@ -1,4 +1,4 @@
-# yolo
+# YOLO
 
 An automated trading bot that runs the YOLO strategy on Hyperliquid, sized from RobotWealth weights. See `CLAUDE.md` for architecture and configuration.
 
@@ -53,7 +53,7 @@ Variables (all in `variables.tf`):
 - `run_on_apply` (default `false`) starts the container as part of `terraform apply`. Leave it off so applying never trades.
 - `run_args` (default empty) is appended to `yolo run`, for example `["--skip", "TRX", "--skip", "XRP"]` to leave those coins untouched, as when testnet lacks them. Changing it replaces the container, so apply and then `docker start -a` as usual. Other flags without their own variable, such as `--force`, go here too. Use `weight_source` rather than `--source`.
 - `weight_source`, `spreadsheet_id`, `google_credentials_json`, `rw_api_key`, `alert_webhook_url` map to the settings of the same names in `example.env`. `hyperliquid_pk` and `hyperliquid_vault` become `HYPERLIQUID_PK` and `HYPERLIQUID_VAULT`, or the `_TESTNET_` variants when `hl_env = "testnet"`.
-- `extra_env` is a map for any other setting from `example.env`, for example `{ MAX_TRADE_USD = "500", MAX_TOTAL_USD = "3000" }`.
+- `extra_env` is a map for any other setting from `example.env`, for example `{ TRADE_BUFFER = "0.05", TIMEZONE = "UTC" }`.
 - `extra_packages` adds pip packages to the image, such as `s3fs`, and `docker_host` points at a non-default Docker socket (Docker Desktop on macOS may need `unix:///Users/<you>/.docker/run/docker.sock`).
 
 Notes:
@@ -68,7 +68,7 @@ Notes:
 
 The volume is mounted at `/data`, which is the `DATA_DIR` root, so the app's keys land at `/data/data/` (reports), `/data/data_api/` (the API history parquet) and `/data/state/` (run lock and completion markers). The app runs as the non-root `yolo` user (uid 10001). The examples use the testnet names, so substitute `yolo-mainnet-data` and the image name from `terraform output image_id` or your `image_name` variable (default `yolo:local`) as needed.
 
-Copy local files into the volume, for exaFmple your existing `data/` and `data_api/` so the API history and past reports carry over. A throwaway container does the copy as root and then hands ownership to `yolo`, which `docker cp` cannot do (it creates files owned by root, which the app can read but not update):
+Copy local files into the volume, for example your existing `data/` and `data_api/` so the API history and past reports carry over. A throwaway container does the copy as root and then hands ownership to `yolo`, which `docker cp` cannot do (it creates files owned by root, which the app can read but not update):
 
 ```
 docker run --rm -u 0 --entrypoint sh -v yolo-testnet-data:/data -v "$PWD":/src:ro yolo:local \
@@ -99,7 +99,7 @@ docker run --rm -u 0 --entrypoint rm -v yolo-testnet-data:/data yolo:local -f /d
 
 ## Alerts
 
-With `ALERT_WEBHOOK_URL` set the bot posts to the webhook when `yolo run` fails (any exception, an oscillation or max-batches abort, a kill-switch, or SIGTERM) and a one-line summary of fills, notional and fees after a successful run. A failure to post is logged and never affects the run. The webhook URL is never logged.
+With `ALERT_WEBHOOK_URL` set the bot posts to the webhook when `yolo run` fails (any exception, a max-batches abort, or SIGTERM) and a one-line summary of fills, notional and fees after a successful run. A failure to post is logged and never affects the run. The webhook URL is never logged.
 
 A job that never starts cannot report its own failure, so schedule `yolo check-run --by 10:30` as a second job a little after the expected run time. It alerts and exits 1 if today's completion marker is missing, and does nothing if it is earlier than the given time (in `TIMEZONE`).
 
@@ -121,7 +121,7 @@ Run a second scheduled job from the same image with `HL_ENV=testnet`, the `HYPER
 - Did today's run happen? `yolo check-run --by 00:00` exits 0 only if it completed, and `state/completed_<date>.json` is the record. Do not delete it to rerun, use `--force` instead.
 - Rerun after a failure: `yolo run`. It resumes from live positions. A stale run lock expires after `LOCK_TTL_MINUTES`.
 - Preview without trading: `yolo run --dry-run`, `yolo trades`.
-- Stop trading: disable the schedule. To block a single run set `MAX_TRADE_USD` very low or `DRY_RUN=1`. Open orders the bot placed are cancelled on failure, and manual or older orders without the `0x594f4c4f` client order id prefix are never touched.
+- Stop trading: disable the schedule. To make a single run send nothing set `DRY_RUN=1`. Open orders the bot placed are cancelled on failure, and manual or older orders without the `0x594f4c4f` client order id prefix are never touched.
 - Logs go to stdout. Reports are under `data/` (`yolo_orders.csv`, `yolo_fills.csv`, `yolo_summary.csv`), and `yolo stats --date YYYY-MM-DD` regenerates a day's summary.
 - Rollback: redeploy the previous image tag. State is in `DATA_DIR`, not in the image.
 
@@ -131,4 +131,4 @@ Run a second scheduled job from the same image with `HL_ENV=testnet`, the `HYPER
 
 ## Safety settings
 
-`MAX_TRADE_USD` and `MAX_TOTAL_USD` abort a run if one order, or the run's total order value, would exceed them (0 disables). On any failure the bot cancels only its own resting orders. See the "Runtime safety" section of `CLAUDE.md`.
+On any failure the bot cancels only its own resting orders. See the "Runtime safety" section of `CLAUDE.md`.

@@ -2,7 +2,7 @@ import pandas as pd
 import pytest
 
 from tests.conftest import FakeHLExchange, FakeHLInfo, FakeWeights
-from yolo.domain import ROW_MAP, Order, OscillationDetected
+from yolo.domain import ROW_MAP, Order
 from yolo.model import Yolo
 from yolo.reporting import Reporter
 
@@ -47,7 +47,6 @@ class TestCreateOrdersMinimumTrade:
 
         assert order_map == {}
         assert yolo_instance.hl.exchange.order_calls == []
-        assert yolo_instance.reversal_counts.get("BTC", 0) == 0
 
 
 class TestCreateOrdersStatusHandling:
@@ -99,21 +98,6 @@ class TestCreateOrdersStatusHandling:
             "Gtc",
         ]
         assert order_map == {"BTC": 99}
-
-
-class TestCreateOrdersBatchOscillationPropagation:
-    def test_oscillation_detected_in_create_orders_propagates(
-        self, yolo_instance, monkeypatch
-    ):
-        monkeypatch.setattr("yolo.model.time.sleep", lambda *a, **k: None)
-
-        def _raise_oscillation(self, order_map=None, skip=None, all_gtc=False):
-            raise OscillationDetected("BTC", ["B", "A", "B", "A"])
-
-        monkeypatch.setattr(Yolo, "create_orders", _raise_oscillation)
-
-        with pytest.raises(OscillationDetected):
-            yolo_instance.create_orders_batch(skip=[])
 
 
 class TestDoYoloOrdersMaxBatches:

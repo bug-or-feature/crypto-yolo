@@ -1,6 +1,6 @@
 import os
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from zoneinfo import ZoneInfo
 
 HL_ENVS = ("mainnet", "testnet")
@@ -33,9 +33,6 @@ class Config:
     shadow_tolerance_usd: float = 25.0
     shadow_tolerance_pct: float = 0.10
     shadow_required_days: int = 5
-    # kill-switches, 0 disables
-    max_trade_usd: float = 0.0
-    max_total_usd: float = 0.0
     # refuse to trade if a coin ends up more than trade_buffer from its target weight
     target_check: bool = True
     # strategy parameters; the three multipliers must sum to MULTIPLIER_SUM
@@ -63,6 +60,12 @@ class Config:
             ZoneInfo(self.timezone)
         except (KeyError, ValueError) as e:
             raise ValueError(f"unknown timezone {self.timezone!r}") from e
+
+    def loggable(self) -> dict[str, object]:
+        """All settings for the run log, with secret values masked."""
+        values = asdict(self)
+        values["alert_webhook_url"] = "set" if self.alert_webhook_url else "unset"
+        return values
 
     @property
     def use_testnet(self) -> bool:
@@ -106,8 +109,6 @@ class Config:
             shadow_required_days=int(
                 env.get("SHADOW_REQUIRED_DAYS", d.shadow_required_days)
             ),
-            max_trade_usd=float(env.get("MAX_TRADE_USD", d.max_trade_usd)),
-            max_total_usd=float(env.get("MAX_TOTAL_USD", d.max_total_usd)),
             target_check=env.get("TARGET_CHECK", "1").lower() in TRUTHY,
             margin_required=float(env.get("MARGIN_REQUIRED", d.margin_required)),
             trade_buffer=float(env.get("TRADE_BUFFER", d.trade_buffer)),

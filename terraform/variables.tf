@@ -96,7 +96,7 @@ variable "alert_webhook_url" {
 }
 
 variable "extra_env" {
-  description = "Further settings from example.env, e.g. { MAX_TRADE_USD = \"500\", MAX_TOTAL_USD = \"3000\" }."
+  description = "Further settings from example.env, e.g. { TRADE_BUFFER = \"0.05\", TIMEZONE = \"UTC\" }."
   type        = map(string)
   default     = {}
 }

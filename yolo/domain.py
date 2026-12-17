@@ -16,10 +16,6 @@ ROW_MAP = {
 }
 
 MAX_DECIMALS = 6
-# number of times a coin's trade side can reverse (buy -> sell -> buy ...)
-# before we treat it as oscillating
-MAX_SIDE_REVERSALS = 3
-
 # per-coin trade targets: arrival_price, position, trade, trade_val
 Trades = dict[str, dict[str, float]]
 
@@ -77,24 +73,9 @@ def direction_category(value):
         return ""
 
 
-class OscillationDetected(RuntimeError):
-    # Raised when a coin's trade side has reversed too many times
-    def __init__(self, coin: str, history: list):
-        self.coin = coin
-        self.history = history
-        super().__init__(
-            f"Oscillation detected for {coin}: side reversed "
-            f"{MAX_SIDE_REVERSALS} times (recent sides: {history})"
-        )
-
-
 class TargetCheckFailed(RuntimeError):
     """The trades would leave a coin too far from its target weight, or the check
     could not be done; nothing is traded."""
-
-
-class KillSwitchTriggered(RuntimeError):
-    """A configured trading limit would be exceeded; the run must stop."""
 
 
 @dataclass
