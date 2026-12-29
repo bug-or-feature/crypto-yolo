@@ -31,12 +31,11 @@ def setup_hl(use_testnet=False, skip_ws=True, perp_dexs=None):
         float(margin_summary["accountValue"]) == 0
         and len(spot_user_state["balances"]) == 0
     ):
-        logger.info(
-            "Not running the example because the provided account has no equity"
-        )
         url = info.base_url.split(".", 1)[1]
-        error_string = f"No accountValue:\nIf you think this is a mistake, make sure that {address} has a balance on {url}.\nIf address shown is your API wallet address, update the config to specify the address of your account, not the address of the API wallet."
-        raise RuntimeError(error_string)
+        raise RuntimeError(
+            f"Account {address} has no equity on {url}. If this is an API wallet "
+            "address, set HYPERLIQUID_VAULT to the main account address."
+        )
     exchange = Exchange(account, api_url, account_address=address, perp_dexs=perp_dexs)
     return address, info, exchange
 
