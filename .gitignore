@@ -12,6 +12,10 @@ wheels/
 # environment
 .env
 
+# local tooling, scratch notes and notebooks
+.claude/
+*.ipynb
+
 # generated data and logs
 data/
 data_api/
@@ -20,6 +24,7 @@ htmlcov/
 .coverage
 yolo.log
 incidents/*/run.log
+*-data-backup/
 
 # terraform
 terraform/*/.terraform/

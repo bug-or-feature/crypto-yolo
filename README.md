@@ -1,6 +1,30 @@
 # YOLO
 
-An automated trading bot that runs the YOLO strategy on Hyperliquid, sized from RobotWealth weights. See `AGENTS.md` for architecture and configuration.
+YOLO is a Crypto Momentum, Trend & Carry trading strategy, from [RW Pro](https://robotwealth.com/rw-pro/). The strategy trades the top 10 crypto coins by market cap; ideal weights are published daily via API, and scripts in this project automate the trades using perpetual futures on [Hyperliquid](https://hyperliquid.xyz/). A RW Pro membership and API key is required to use these scripts.
+
+## Features
+
+- Weights from the [Yolo Trade Helper Sheet](https://docs.google.com/spreadsheets/d/1fteDLyGoUF1JXae6i9D-Nstka2XMrw4JozJg5iWLKx0/) or direct from the RobotWealth API
+- Waits for today's weights to be published, and never sizes from stale data
+- Shadow mode to validate the API source against the sheet before switching
+- Rebalances ten coins on Hyperliquid mainnet or testnet with batched limit orders until no trades remain
+- Dry-run mode and `--skip COIN` to leave coins untouched
+- Target deviation check before any order, and a run lock with a per-day completion marker
+- Cancels only its own orders, on every batch and on failure or SIGTERM
+- Decision logging, including targets, exposure and margin, and daily CSV records of orders, fills and summaries
+- Webhook alerts on failure, a daily digest, and a `check-run` dead-man's switch
+- Local or S3 state, a Docker image, Terraform for Docker AWS, and CI
+
+
+## Quickstart
+
+- install the project to your local machine
+- install with `uv sync`
+- fund your Hyperliquid testnet account, see [here](https://hyperliquid.gitbook.io/hyperliquid-docs/onboarding/testnet-faucet)
+- copy `example.env` to `.env`
+- update `.env` with your values for HYPERLIQUID_TESTNET_PK, HYPERLIQUID_TESTNET_VAULT, and RW_API_KEY. Set WEIGHT_SOURCE to `api`, leave DRY_RUN as `1`
+- run `uv run yolo run`. This will do a daily re-balancing run in DRY_RUN mode - just print the suggested trade values without executing anything 
+- see `.env` comments for other config options
 
 ## Daily run
 
@@ -10,7 +34,7 @@ Choose the weights source with `WEIGHT_SOURCE=sheet` (default) or `WEIGHT_SOURCE
 
 ## Validating the API source against the sheet (shadow mode)
 
-Before switching `WEIGHT_SOURCE` to `api`, run both sources side by side for several days. The sheet stays the live source while the API's targets are compared with it and logged.
+If you are trading with the helper sheet, before switching `WEIGHT_SOURCE` to `api`, run both sources side by side for several days. The sheet stays the live source while the API's targets are compared with it and logged.
 
 1. Add `SHADOW_COMPARE=1` to `.env`. From then on `yolo run` computes the API source's trade targets from the same live positions and balance, compares them with the sheet's, writes the result, and then trades from the sheet as usual. A failure in the comparison is logged and never stops the live run.
 2. To compare without trading at all, run `uv run yolo shadow`. Add `--no-record` to print the table without saving it.
