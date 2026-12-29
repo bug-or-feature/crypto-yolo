@@ -10,11 +10,11 @@ from yolo.store import Store
 class TestConfig:
     def test_defaults_match_current_behaviour(self):
         config = Config()
-        assert config.hl_env == "mainnet"
+        assert config.hl_env == "testnet"
         assert config.weight_source == "sheet"
         assert config.min_trade_usd == 10.0
         assert config.max_batches == 30
-        assert config.use_testnet is False
+        assert config.use_testnet is True
 
     def test_from_env_parses_and_overrides(self):
         config = Config.from_env(
