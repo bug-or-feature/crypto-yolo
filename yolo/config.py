@@ -11,7 +11,7 @@ MULTIPLIER_SUM = 3.0
 
 @dataclass(frozen=True)
 class Config:
-    hl_env: str = "mainnet"
+    hl_env: str = "testnet"
     weight_source: str = "sheet"
     data_dir: str = "."
     log_level: str = "INFO"
