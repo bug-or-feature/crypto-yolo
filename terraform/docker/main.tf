@@ -2,7 +2,7 @@ locals {
   testnet   = var.hl_env == "testnet"
   name      = "yolo-${var.hl_env}"
   data_path = "/data"
-  repo_root = abspath("${path.module}/..")
+  repo_root = abspath("${path.module}/../..")
 
   # settings left empty are omitted so the app defaults apply; the vault must always be present
   optional_env = {

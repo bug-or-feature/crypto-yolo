@@ -1,0 +1,22 @@
+# Copy to terraform.tfvars (gitignored). Secrets are not set here: see the set_secret_commands output.
+enable_testnet = true
+enable_mainnet = false
+dry_run        = true
+
+# Optional, shown with their defaults
+# region            = "eu-west-1"
+# schedule_time_utc = "09:05"
+# check_by_utc      = "09:45"
+# image_tag         = "latest"
+# run_args          = ["--skip", "TRX", "--skip", "XRP"]
+# hyperliquid_vault = ""
+
+# Any other setting from example.env, as string values. The container has no .env file,
+# so settings you rely on locally must be listed here.
+extra_env = {
+  # MOMENTUM_MULTIPLIER = "1.00"
+  # TREND_MULTIPLIER    = "1.00"
+  # CARRY_MULTIPLIER    = "1.00"
+  # TRADE_BUFFER        = "0.05"
+  # TIMEZONE            = "UTC"
+}

@@ -1,6 +1,6 @@
-# CLAUDE.md
+# AGENTS.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance to AI agents when working with code in this repository.
 
 ## What this is
 
@@ -107,11 +107,11 @@ these files can be used to track problems and chase bugs. If the application cra
 
 `yolo/alerts.py` posts to `ALERT_WEBHOOK_URL` (empty disables; JSON body with `text` and `content`). `YoloGroup.invoke` alerts when `yolo run` fails (expected or unexpected error, or a non-zero `SystemExit` such as SIGTERM), and `run_command` sends a fills/notional/fees digest after success (`summarise_day`). Posting never raises and never logs the URL (it is a secret). `yolo check-run --by HH:MM` is the dead-man's switch: it alerts and exits 1 if today's completion marker is missing after that time. `GOOGLE_CREDENTIALS_JSON` (the key as a JSON string) takes precedence over `GOOGLE_CREDENTIALS_FILE` (`factory.load_google_credentials`).
 
-The `Dockerfile` is a two-stage build (`uv sync --frozen --no-dev`, non-root user, entrypoint `yolo`, default command `run`; `--build-arg EXTRA_PACKAGES=s3fs` adds an object-store driver). `.github/workflows/ci.yml` runs ruff, mypy, pytest and a docker build. The README has the container, Terraform, scheduling, testnet and runbook sections. `terraform/` deploys the image as a job container on a local Docker host (`kreuzwerker/docker`): the defaults are testnet, `dry_run = true` and `run_on_apply = false`, so applying never trades; secrets are `sensitive` variables that also land in the gitignored state file.
+The `Dockerfile` is a two-stage build (`uv sync --frozen --no-dev`, non-root user, entrypoint `yolo`, default command `run`; `--build-arg EXTRA_PACKAGES=s3fs` adds an object-store driver). `.github/workflows/ci.yml` runs ruff, mypy, pytest and a docker build. The README has the container, Terraform, scheduling, testnet and runbook sections. `terraform/docker/` deploys the image as a job container on a local Docker host (`kreuzwerker/docker`): the defaults are testnet, `dry_run = true` and `run_on_apply = false`, so applying never trades; secrets are `sensitive` variables that also land in the gitignored state file. `terraform/aws/` runs scheduled ECS Fargate tasks (API source only, `eu-west-1`, run 09:05 UTC and `check-run` 09:45 UTC by default) with an S3 `DATA_DIR`, ECR and Secrets Manager secrets whose values are set outside Terraform; testnet is enabled and mainnet disabled by default, `dry_run = true`.
 
 ## Project status
 
-The productionisation plan has six phases: 0 stop the bleeding, 1 repair tests, 2 refactor for deployability, 3 runtime safety, 4 shadow-mode validation, 5 cloud packaging and operations. Phases 0–4 are implemented. Phase 5 is implemented except what depends on the cloud provider, which is not chosen: the scheduled mainnet job (retries off, a timeout, plus a `check-run` job), the testnet scheduled job, the platform secret store wiring and the object-store `DATA_DIR`. The README describes the settings those need.
+The productionisation plan has six phases: 0 stop the bleeding, 1 repair tests, 2 refactor for deployability, 3 runtime safety, 4 shadow-mode validation, 5 cloud packaging and operations. Phases 0–4 are implemented. Phase 5 is implemented, with AWS (`terraform/aws/`) as the cloud target: scheduled mainnet and testnet jobs (retries off, plus `check-run` jobs), Secrets Manager wiring and the S3 `DATA_DIR`. Not yet applied to a real account.
 
 ## Known open issues (`notes/todo.txt`)
 

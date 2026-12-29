@@ -1,6 +1,6 @@
 # YOLO
 
-An automated trading bot that runs the YOLO strategy on Hyperliquid, sized from RobotWealth weights. See `CLAUDE.md` for architecture and configuration.
+An automated trading bot that runs the YOLO strategy on Hyperliquid, sized from RobotWealth weights. See `AGENTS.md` for architecture and configuration.
 
 ## Daily run
 
@@ -36,11 +36,11 @@ Secrets and settings come from environment variables supplied by the platform's 
 - `ALERT_WEBHOOK_URL`, a Slack or Discord style incoming webhook (JSON body with `text` and `content`). Leave it unset to disable alerts.
 - `DATA_DIR`, which must be persistent (a mounted volume or an object store URL), because the run lock, the completion marker and the API history live there.
 
-## Deploying with Terraform
+## Deploying with Terraform on Docker
 
-`terraform/` deploys the image as a job container on a Docker host using the `kreuzwerker/docker` provider. It builds the image from the repo `Dockerfile`, creates a persistent volume `yolo-<hl_env>-data` mounted at `/data` (`DATA_DIR`), and creates a container `yolo-<hl_env>` that runs `yolo run`. The container has no restart policy, so each run is started explicitly and the schedule is left to cron or a platform scheduler.
+`terraform/docker/` deploys the image as a job container on a Docker host using the `kreuzwerker/docker` provider. It builds the image from the repo `Dockerfile`, creates a persistent volume `yolo-<hl_env>-data` mounted at `/data` (`DATA_DIR`), and creates a container `yolo-<hl_env>` that runs `yolo run`. The container has no restart policy, so each run is started explicitly and the schedule is left to cron or a platform scheduler.
 
-Setup, from the `terraform/` directory:
+Setup, from the `terraform/docker/` directory:
 
 1. `cp terraform.tfvars.example terraform.tfvars` and fill it in. `terraform.tfvars` and the state files are gitignored.
 2. `terraform init`, then `terraform validate`, then `terraform plan` and `terraform apply`.
@@ -97,6 +97,27 @@ Remove a stuck run lock (only when no run is active; leave the `completed_<date>
 docker run --rm -u 0 --entrypoint rm -v yolo-testnet-data:/data yolo:local -f /data/state/run.lock.json
 ```
 
+## Deploying to AWS with Terraform
+
+`terraform/aws/` runs the image as scheduled ECS Fargate tasks in `eu-west-1` (the `region` variable), always with the API weight source. It creates an ECR repository for the image, an S3 bucket used as `DATA_DIR` (`s3://<bucket>/<hl_env>`, so testnet and mainnet are separate), Secrets Manager secrets, a CloudWatch log group `/yolo`, IAM roles, and EventBridge schedules. For each enabled network there is a daily `yolo run` at `schedule_time_utc` (default 09:05 UTC) and a daily `yolo check-run --by <check_by_utc>` (default 09:45 UTC) that alerts if the completion marker is missing. Schedules have retries off. Tasks run in the default VPC with a public IP and no inbound access.
+
+Setup, from the `terraform/aws/` directory, with the AWS CLI logged in to the target account:
+
+1. `cp terraform.tfvars.example terraform.tfvars` and edit it. Only testnet is enabled and `dry_run` is `true` by default.
+2. `terraform init`, `terraform validate`, `terraform apply`.
+3. Store the secret values with the commands listed by `terraform output set_secret_commands`. They go straight to Secrets Manager and never enter the Terraform state. All of them must be set before a task can start, because ECS cannot start a task whose secret has no value. If you do not use alerts, still set a placeholder URL.
+4. Build and push the image with the commands from `terraform output push_image_commands`, run from the repo root. The image is built for `linux/amd64` with `s3fs` installed.
+5. Run a job by hand with the command from `terraform output run_task_commands`, and read the log in CloudWatch group `/yolo` (stream prefix `testnet` or `mainnet`). With `dry_run = true` no completion marker is written, so `check-run` will alert each day until you go live.
+6. To go live, check a testnet dry run, set `enable_mainnet = true` and `dry_run = false`, and apply. A new image is rolled out by pushing it with a new `image_tag` and applying.
+
+Variables are in `variables.tf`: `region`, `schedule_time_utc`, `check_by_utc`, `enable_testnet`, `enable_mainnet`, `dry_run`, `run_args` (appended to `yolo run`), `image_tag`, `hyperliquid_vault` and `extra_env` (any other setting from `example.env`, applied to every task). The container has no `.env` file, so set the multipliers and other non-default settings in `extra_env`.
+
+Notes:
+
+- ECS has no maximum run time for a task, so the dead-man's switch is the only guard against a hung run. Stop a stuck task with `aws ecs stop-task`, which sends SIGTERM and cancels the bot's own resting orders.
+- State is local and gitignored. The state holds no secret values.
+- `terraform destroy` fails while the bucket is not empty and keeps secrets for a 7-day recovery window. The bucket holds the completion markers and run history.
+
 ## Alerts
 
 With `ALERT_WEBHOOK_URL` set the bot posts to the webhook when `yolo run` fails (any exception, a max-batches abort, or SIGTERM) and a one-line summary of fills, notional and fees after a successful run. A failure to post is logged and never affects the run. The webhook URL is never logged.
@@ -131,4 +152,4 @@ Run a second scheduled job from the same image with `HL_ENV=testnet`, the `HYPER
 
 ## Safety settings
 
-On any failure the bot cancels only its own resting orders. See the "Runtime safety" section of `CLAUDE.md`.
+On any failure the bot cancels only its own resting orders. See the "Runtime safety" section of `AGENTS.md`.
