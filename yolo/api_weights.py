@@ -15,7 +15,7 @@ from yolo.store import Store
 from yolo.util import utc_now
 
 BASE = "https://api.robotwealth.com/v1/yolo/"
-HISTORY_KEY = "data_api/history_unrounded.parquet"
+HISTORY_KEY = "data/api-history.parquet"
 REQUEST_TIMEOUT = 30
 HISTORY_COLUMNS = ["price", "momentum", "trend", "carry", "vol", "combo"]
 HISTORY_DECIMALS = dict.fromkeys(HISTORY_COLUMNS, 8)
@@ -132,13 +132,6 @@ class ApiWeights:
         if json_dict.get("success") is False or not json_dict.get("data"):
             raise RuntimeError(f"RW API {endpoint} returned no usable data")
         return json_dict
-
-    def save_api_data(self, endpoint: str):
-        datestamp = self.clock().strftime("%Y-%m-%d")
-        json_dict = self._fetch(endpoint, 1)
-        self.store.write_json(
-            json_dict["data"], f"data_api/{endpoint}_{datestamp}.json"
-        )
 
     def get_latest_historical(self, days, decimals=None) -> pd.DataFrame:
         json_dict = self._fetch("historical", days)

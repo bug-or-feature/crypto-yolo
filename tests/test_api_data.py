@@ -64,28 +64,9 @@ class TestGetLatestHistorical:
         assert "test-key" in captured_urls[0]
 
 
-class TestSaveApiData:
-    def test_writes_data_payload_to_json_file(self, api_weights, monkeypatch, tmp_path):
-        monkeypatch.setenv("RW_API_KEY", "test-key")
-        monkeypatch.chdir(tmp_path)
-
-        payload = {"data": [{"foo": "bar"}], "success": True, "last_updated": "x"}
-        monkeypatch.setattr(
-            api_weights.session,
-            "get",
-            lambda url, **kw: FakeResponse(json.dumps(payload)),
-        )
-
-        api_weights.save_api_data("weights")
-
-        written_files = list((tmp_path / "data_api").glob("weights_*.json"))
-        assert len(written_files) == 1
-        assert json.loads(written_files[0].read_text()) == payload["data"]
-
-
 class TestUpdateHistory:
     def _write_history(self, tmp_path, rows):
-        (tmp_path / "data_api").mkdir(exist_ok=True)
+        (tmp_path / "data").mkdir(exist_ok=True)
         index = pd.MultiIndex.from_tuples(
             [(pd.Timestamp(d), t) for d, t in rows], names=["date", "ticker"]
         )
@@ -148,7 +129,7 @@ class TestWaitForReady:
     @pytest.fixture
     def history(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
-        (tmp_path / "data_api").mkdir()
+        (tmp_path / "data").mkdir()
 
         def write(day):
             index = pd.MultiIndex.from_tuples(

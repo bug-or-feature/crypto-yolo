@@ -316,15 +316,6 @@ def write_history_command(config: Config, days: int):
         print_full(_api_weights(yolo).write_unrounded_history(days=days).tail(20))
 
 
-@cli.command("save-api")
-@pass_config
-def save_api_command(config: Config):
-    """Snapshot the API endpoints to JSON."""
-    with yolo_session(config, source="api") as yolo:
-        for endpoint in ("weights", "volatilities", "historical"):
-            _api_weights(yolo).save_api_data(endpoint)
-
-
 @cli.command("weights")
 @pass_config
 def weights_command(config: Config):

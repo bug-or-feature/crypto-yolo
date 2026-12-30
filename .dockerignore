@@ -12,7 +12,6 @@ htmlcov
 .coverage
 dist
 data
-data_api
 data_old
 state
 incidents

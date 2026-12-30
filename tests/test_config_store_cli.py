@@ -120,16 +120,16 @@ class TestStore:
         store = Store(str(tmp_path))
         df = pd.DataFrame({"a": [1.0]}, index=pd.Index(["BTC"], name="coin"))
 
-        store.write_parquet(df, "data_api/h.parquet")
+        store.write_parquet(df, "data/h.parquet")
 
-        pd.testing.assert_frame_equal(store.read_parquet("data_api/h.parquet"), df)
+        pd.testing.assert_frame_equal(store.read_parquet("data/h.parquet"), df)
 
     def test_json_round_trip(self, tmp_path):
         store = Store(str(tmp_path))
 
-        store.write_json([{"foo": "bar"}], "data_api/w.json")
+        store.write_json([{"foo": "bar"}], "data/w.json")
 
-        assert (tmp_path / "data_api" / "w.json").read_text().strip().startswith("[")
+        assert (tmp_path / "data" / "w.json").read_text().strip().startswith("[")
 
     def test_missing_key_does_not_exist(self, tmp_path):
         assert Store(str(tmp_path)).exists("nope.csv") is False

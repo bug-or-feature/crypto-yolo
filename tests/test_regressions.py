@@ -107,7 +107,7 @@ class TestWaitForReady:
 
 
 class TestApiErrorStatus:
-    def test_save_api_data_raises_on_http_error_without_leaking_key(
+    def test_http_error_raises_without_leaking_key(
         self, api_weights, monkeypatch, tmp_path
     ):
         monkeypatch.setenv("RW_API_KEY", "test-key")
@@ -123,7 +123,7 @@ class TestApiErrorStatus:
         )
 
         with pytest.raises(requests.HTTPError, match="HTTP 500") as exc:
-            api_weights.save_api_data("weights")
+            api_weights.get_latest_historical(days=1)
         assert "test-key" not in str(exc.value)
 
     def test_connection_error_does_not_leak_key(
@@ -138,7 +138,7 @@ class TestApiErrorStatus:
         monkeypatch.setattr(api_weights.session, "get", fail)
 
         with pytest.raises(requests.RequestException, match="ConnectionError") as exc:
-            api_weights.save_api_data("weights")
+            api_weights.get_latest_historical(days=1)
         assert "test-key" not in str(exc.value)
         assert exc.value.__cause__ is None
         assert exc.value.__suppress_context__
@@ -158,4 +158,4 @@ class TestApiErrorStatus:
         monkeypatch.setattr(api_weights.session, "get", lambda url, **kw: BadPayload())
 
         with pytest.raises(RuntimeError, match="no usable data"):
-            api_weights.save_api_data("weights")
+            api_weights.get_latest_historical(days=1)

@@ -54,7 +54,7 @@ Set `SHADOW_COMPARE=1` and `yolo run` (sheet source) first computes the API sour
 - `HLAccount` (`yolo/hl_account.py`) — Hyperliquid address/info/exchange plus positions and balance helpers.
 - `WeightSource` (`yolo/weights.py` protocol) — supplies per-coin trades (`prepare`, `sync`, `get_trades`, `more_trades_to_be_done`, `close`). Two implementations, selected by `WEIGHT_SOURCE`:
   - `SheetWeights` (`yolo/sheet.py`): the Google Sheet "YTH" (YOLO Trading Helper) `Trades` tab, one row per coin (rows 15–24, mapped by `ROW_MAP`). `sync()` writes HL positions/balance into the sheet; `get_trades()` reads the targets back.
-  - `ApiWeights` (`yolo/api_weights.py`): pulls factor data from `https://api.robotwealth.com/v1/yolo/` into `data_api/history_unrounded.parquet` and computes the vol-scaled target trades locally in `build_weights_df()`.
+  - `ApiWeights` (`yolo/api_weights.py`): pulls factor data from `https://api.robotwealth.com/v1/yolo/` into `data/api-history.parquet` and computes the vol-scaled target trades locally in `build_weights_df()`.
 - `Reporter` (`yolo/reporting.py`) — orders/fills/summary CSVs under `data/`.
 - `Store` (`yolo/store.py`) — keyed file storage for those CSV/parquet/JSON files, local or object storage via fsspec.
 - `yolo/domain.py` — `ROW_MAP`, `Order`, `TargetCheckFailed` and other shared constants.
@@ -80,7 +80,7 @@ The run logs its decisions and major steps at INFO to stdout: startup settings, 
 
 Other modules:
 - `yolo/hl_utils.py` — `setup_hl()` builds the Hyperliquid `Info`/`Exchange` objects from the env vars above and sanity-checks the account has nonzero equity before returning.
-- `data/`, `data_api/` and `state/` — generated CSVs (`data/`), API JSON snapshots and the accumulated `history_unrounded.parquet` (`data_api/`), and the run lock and completion markers (`state/`); treat as output, not source, and all are gitignored. `state/completed_<date>.json` is a real record that today's run finished: don't delete it to "clean up" (deleting it lets a second run trade again), and don't mistake it for test debris. Tests must write under `tmp_path`, never the project root.
+- `data/` and `state/` — generated CSVs and the accumulated API history `api-history.parquet` (`data/`), and the run lock and completion markers (`state/`); treat as output, not source, and all are gitignored. `state/completed_<date>.json` is a real record that today's run finished: don't delete it to "clean up" (deleting it lets a second run trade again), and don't mistake it for test debris. Tests must write under `tmp_path`, never the project root.
 
 Coins currently traded (from `ROW_MAP` in `yolo/domain.py`): ADA, BNB, BTC, DOGE, ETH, HYPE, SOL, TRX, XRP, ZEC.
 

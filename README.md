@@ -97,13 +97,13 @@ Notes:
 
 ### Copying files to and from the data volume
 
-The volume is mounted at `/data`, which is the `DATA_DIR` root, so the app's keys land at `/data/data/` (reports), `/data/data_api/` (the API history parquet) and `/data/state/` (run lock and completion markers). The app runs as the non-root `yolo` user (uid 10001). The examples use the testnet names, so substitute `yolo-mainnet-data` and the image name from `terraform output image_id` or your `image_name` variable (default `yolo:local`) as needed.
+The volume is mounted at `/data`, which is the `DATA_DIR` root, so the app's keys land at `/data/data/` (reports and the API history, `api-history.parquet`) and `/data/state/` (run lock and completion markers). The app runs as the non-root `yolo` user (uid 10001). The examples use the testnet names, so substitute `yolo-mainnet-data` and the image name from `terraform output image_id` or your `image_name` variable (default `yolo:local`) as needed.
 
-Copy local files into the volume, for example your existing `data/` and `data_api/` so the API history and past reports carry over. A throwaway container does the copy as root and then hands ownership to `yolo`, which `docker cp` cannot do (it creates files owned by root, which the app can read but not update):
+Copy local files into the volume, for example your existing `data/` so the API history and past reports carry over. A throwaway container does the copy as root and then hands ownership to `yolo`, which `docker cp` cannot do (it creates files owned by root, which the app can read but not update):
 
 ```
 docker run --rm -u 0 --entrypoint sh -v yolo-testnet-data:/data -v "$PWD":/src:ro yolo:local \
-  -c 'mkdir -p /data/data /data/data_api && cp -a /src/data/. /data/data/ && cp -a /src/data_api/. /data/data_api/ && chown -R yolo /data'
+  -c 'mkdir -p /data/data && cp -a /src/data/. /data/data/ && chown -R yolo /data'
 ```
 
 Do not copy `state/` from another environment. A `completed_<today>.json` marker makes the next run exit without trading, and a lock file blocks a run until `LOCK_TTL_MINUTES` passes.
