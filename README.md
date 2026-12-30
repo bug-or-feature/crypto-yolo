@@ -1,10 +1,12 @@
-# YOLO
+# Crypto YOLO
 
-YOLO is a Crypto Momentum, Trend & Carry trading strategy, from [RW Pro](https://robotwealth.com/rw-pro/). The strategy trades the top 10 crypto coins by market cap; ideal weights are published daily via API, and scripts in this project automate the trades using perpetual futures on [Hyperliquid](https://hyperliquid.xyz/). A RW Pro membership and API key is required to use these scripts.
+Crypto YOLO is a momentum, trend & carry trading strategy, from [RW Pro](https://robotwealth.com/rw-pro/). The strategy trades the top 10 crypto coins by market cap; ideal weights are published daily via API, and scripts in this project automate the trades using perpetual futures on [Hyperliquid](https://hyperliquid.xyz/). 
+
+> **NOTE: A RW Pro membership and API key is required to use these scripts**
 
 ## Features
 
-- Weights from the [Yolo Trade Helper Sheet](https://docs.google.com/spreadsheets/d/1fteDLyGoUF1JXae6i9D-Nstka2XMrw4JozJg5iWLKx0/) or direct from the RobotWealth API
+- Gets daily weights from the [Yolo Trade Helper Sheet](https://docs.google.com/spreadsheets/d/1fteDLyGoUF1JXae6i9D-Nstka2XMrw4JozJg5iWLKx0/) or direct from the RobotWealth API
 - Waits for today's weights to be published, and never sizes from stale data
 - Shadow mode to validate the API source against the sheet before switching
 - Rebalances ten coins on Hyperliquid mainnet or testnet with batched limit orders until no trades remain
@@ -15,15 +17,20 @@ YOLO is a Crypto Momentum, Trend & Carry trading strategy, from [RW Pro](https:/
 - Webhook alerts on failure, a daily digest, and a `check-run` dead-man's switch
 - Local or S3 state, a Docker image, Terraform for Docker AWS, and CI
 
-
 ## Quickstart
 
-- install the project to your local machine
+- clone the project to your local machine
 - install with `uv sync`
 - fund your Hyperliquid testnet account, see [here](https://hyperliquid.gitbook.io/hyperliquid-docs/onboarding/testnet-faucet)
 - copy `example.env` to `.env`
-- update `.env` with your values for HYPERLIQUID_TESTNET_PK, HYPERLIQUID_TESTNET_VAULT, and RW_API_KEY. Set WEIGHT_SOURCE to `api`, leave DRY_RUN as `1`
-- run `uv run yolo run`. This will do a daily re-balancing run in DRY_RUN mode - just print the suggested trade values without executing anything 
+- update `.env` with your values for `HYPERLIQUID_TESTNET_PK`, `HYPERLIQUID_TESTNET_VAULT`
+- if getting weights from the helper spreadsheet:
+  - set up programmatic access to the helper sheet, see [here](https://medium.com/@bopingliu/using-the-google-sheets-api-1f75316d784b)
+  - update `.env` with `GOOGLE_CREDENTIALS_FILE` pointing to your credentials file
+  - update `.env` with `SPREADSHEET_ID`, the long string in the sheet's URL
+- if getting weights direct from the API:
+  - update `.env` with your value for `RW_API_KEY`. Set `WEIGHT_SOURCE` to `api`
+- run `uv run yolo run --skip TRX --skip XRP`. This will do a re-balancing run in dry run mode - it just prints the balancing trades without executing anything. We skip TRX and XRP as they are not set up properly in testnet
 - see `.env` comments for other config options
 
 ## Daily run
