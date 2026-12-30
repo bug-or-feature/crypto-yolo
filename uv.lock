@@ -1642,7 +1642,6 @@ source = { editable = "." }
 dependencies = [
     { name = "click" },
     { name = "fsspec" },
-    { name = "google-api-python-client" },
     { name = "hyperliquid-python-sdk" },
     { name = "numpy" },
     { name = "pandas" },
@@ -1651,31 +1650,31 @@ dependencies = [
     { name = "requests" },
 ]
 
-[package.dev-dependencies]
+[package.optional-dependencies]
 dev = [
     { name = "mypy" },
     { name = "pandas-stubs" },
     { name = "pytest" },
     { name = "pytest-cov" },
 ]
+sheets = [
+    { name = "google-api-python-client" },
+]
 
 [package.metadata]
 requires-dist = [
     { name = "click", specifier = ">=8.5.1" },
     { name = "fsspec", specifier = ">=2024" },
-    { name = "google-api-python-client", specifier = ">=2,<3" },
+    { name = "google-api-python-client", marker = "extra == 'sheets'", specifier = ">=2,<3" },
     { name = "hyperliquid-python-sdk", specifier = ">=0,<1" },
+    { name = "mypy", marker = "extra == 'dev'", specifier = ">=2,<3" },
     { name = "numpy", specifier = ">=2,<3" },
     { name = "pandas", specifier = ">=3,<4" },
+    { name = "pandas-stubs", marker = "extra == 'dev'", specifier = ">=3,<4" },
     { name = "pyarrow", specifier = ">=18" },
+    { name = "pytest", marker = "extra == 'dev'", specifier = ">=9,<10" },
+    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=6,<7" },
     { name = "python-dotenv", specifier = ">=1,<2" },
     { name = "requests", specifier = ">=2,<3" },
 ]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "mypy", specifier = ">=2,<3" },
-    { name = "pandas-stubs", specifier = ">=3,<4" },
-    { name = "pytest", specifier = ">=9,<10" },
-    { name = "pytest-cov", specifier = ">=6,<7" },
-]
+provides-extras = ["sheets", "dev"]

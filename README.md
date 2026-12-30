@@ -20,15 +20,17 @@ Crypto YOLO is a momentum, trend & carry trading strategy, from [RW Pro](https:/
 ## Quickstart
 
 - clone the project to your local machine
-- install with `uv sync`
 - fund your Hyperliquid testnet account, see [here](https://hyperliquid.gitbook.io/hyperliquid-docs/onboarding/testnet-faucet)
-- copy `example.env` to `.env`
-- update `.env` with your values for `HYPERLIQUID_TESTNET_PK`, `HYPERLIQUID_TESTNET_VAULT`
 - if getting weights from the helper spreadsheet:
+  - install with `uv sync --extra sheets`
+  - copy `example.env` to `.env`
+  - update `.env` with your values for `HYPERLIQUID_TESTNET_PK`, `HYPERLIQUID_TESTNET_VAULT`
   - set up programmatic access to the helper sheet, see [here](https://medium.com/@bopingliu/using-the-google-sheets-api-1f75316d784b)
   - update `.env` with `GOOGLE_CREDENTIALS_FILE` pointing to your credentials file
   - update `.env` with `SPREADSHEET_ID`, the long string in the sheet's URL
 - if getting weights direct from the API:
+  - install with `uv sync`
+  - copy `example.env` to `.env`
   - update `.env` with your value for `RW_API_KEY`. Set `WEIGHT_SOURCE` to `api`
 - run `uv run yolo run --skip TRX --skip XRP`. This will do a re-balancing run in dry run mode - it just prints the balancing trades without executing anything. We skip TRX and XRP as they are not set up properly in testnet
 - see `.env` comments for other config options

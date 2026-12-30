@@ -9,7 +9,6 @@ from typing import cast
 import click
 import pandas as pd
 from dotenv import load_dotenv
-from googleapiclient.errors import HttpError
 
 from yolo import daily_files, logger
 from yolo.alerts import failure_text, send_alert, summarise_day
@@ -21,7 +20,7 @@ from yolo.logging_setup import configure_logging
 from yolo.model import API_ERRORS, Yolo
 from yolo.run_guard import RunGuard
 from yolo.shadow import read_log, run_shadow, shadow_status
-from yolo.sheet import SheetWeights
+from yolo.sheet import HttpError, SheetWeights
 from yolo.store import Store
 from yolo.util import print_full
 

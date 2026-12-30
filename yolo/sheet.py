@@ -3,13 +3,19 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
-from googleapiclient.errors import HttpError
-
 from yolo import logger
 from yolo.domain import ROW_MAP, Trades
 from yolo.freshness import wait_until_fresh
 from yolo.hl_account import HLAccount
 from yolo.util import utc_now
+
+try:
+    from googleapiclient.errors import HttpError
+except ImportError:  # the 'sheets' extra is not installed
+
+    class HttpError(Exception):  # type: ignore[no-redef]
+        pass
+
 
 POSITION_ROW = "I"
 

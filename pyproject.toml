@@ -11,7 +11,6 @@ requires-python = ">=3.14"
 dependencies = [
     "click>=8.5.1",
     "fsspec>=2024",
-    "google-api-python-client>=2,<3",
     "hyperliquid-python-sdk>=0,<1",
     "numpy>=2,<3",
     "pandas>=3,<4",
@@ -25,7 +24,8 @@ yolo = "yolo.cli:entrypoint"
 yolo-run = "yolo.cli:run"
 yolo-pos = "yolo.cli:positions"
 
-[dependency-groups]
+[project.optional-dependencies]
+sheets = ["google-api-python-client>=2,<3"]
 dev = [
     "mypy>=2,<3",
     "pandas-stubs>=3,<4",
@@ -53,5 +53,3 @@ extend-exclude = ["examples", "data_old"]
 [tool.ruff.lint]
 ignore = []
 
-[tool.ruff.lint.per-file-ignores]
-"yolo/hacked_hl.py" = ["BLE001"]

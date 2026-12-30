@@ -191,13 +191,15 @@ class TestCheckRun:
 
 
 def test_google_credentials_json_is_preferred(monkeypatch):
+    from google.oauth2 import service_account
+
     from yolo import factory
 
     info = {"type": "service_account"}
     seen = {}
     monkeypatch.setenv("GOOGLE_CREDENTIALS_JSON", json.dumps(info))
     monkeypatch.setattr(
-        factory.service_account.Credentials,
+        service_account.Credentials,
         "from_service_account_info",
         lambda i: seen.setdefault("info", i),
     )

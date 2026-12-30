@@ -2,11 +2,10 @@ import json
 import os
 from collections.abc import Callable
 from datetime import datetime
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import requests
-from google.oauth2 import service_account
-from googleapiclient.discovery import build
 
 from yolo.api_weights import ApiWeights
 from yolo.config import Config
@@ -35,8 +34,10 @@ def build_clock(config: Config) -> Callable[[], datetime]:
     return lambda: datetime.now(tz)
 
 
-def load_google_credentials() -> service_account.Credentials:
+def load_google_credentials() -> Any:
     """Service account from the GOOGLE_CREDENTIALS_JSON secret, else the key file."""
+    from google.oauth2 import service_account
+
     raw = os.environ.get("GOOGLE_CREDENTIALS_JSON")
     if raw:
         return service_account.Credentials.from_service_account_info(json.loads(raw))
@@ -51,6 +52,12 @@ def build_sheet_weights(
     ensure_update: bool = True,
     clock: Callable[[], datetime] | None = None,
 ) -> SheetWeights:
+    try:
+        from googleapiclient.discovery import build
+    except ImportError as e:
+        raise RuntimeError(
+            "The sheet weight source needs the 'sheets' extra: uv sync --extra sheets"
+        ) from e
     service = build("sheets", "v4", credentials=load_google_credentials())
     return SheetWeights(
         sheets=service.spreadsheets(),
